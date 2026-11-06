@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import * as path from 'node:path';
 import { openStore, defaultDataDir, loadConfig, saveConfig, configPath } from '@inner-thoughts/store';
 import { analyzeSession, createRunner, renderJournal } from '@inner-thoughts/analysis';
@@ -24,19 +24,23 @@ const program = new Command()
 
 program
   .command('ingest')
-  .description('Import new or changed Claude Code sessions into the local store')
+  .description('Import new or changed Claude Code and Codex sessions into the local store')
+  .addOption(new Option('--agent <agent>', 'session source (default: both; --base-dir selects Claude)').choices(['claude-code', 'codex', 'all']))
   .option('--session <id>', 'only this session id')
   .option('--base-dir <dir>', 'Claude projects directory (default: ~/.claude/projects)')
+  .option('--codex-home <dir>', 'Codex home containing sessions/ and archived_sessions/ (default: CODEX_HOME or ~/.codex)')
   .option('--exclude <path...>', 'repository paths to skip')
   .option('-q, --quiet', 'no per-session output')
   .option('--no-analyze', 'do not queue recent sessions for analysis')
-  .action((opts: { session?: string; baseDir?: string; exclude?: string[]; quiet?: boolean; analyze: boolean }) => {
+  .action((opts: { agent?: 'claude-code' | 'codex' | 'all'; session?: string; baseDir?: string; codexHome?: string; exclude?: string[]; quiet?: boolean; analyze: boolean }) => {
     const store = openStore();
     const cfg = loadConfig();
     try {
       const r = ingest(store, {
+        agent: opts.agent,
         sessionId: opts.session,
         baseDir: opts.baseDir,
+        codexHome: opts.codexHome,
         excludedRepositories: [...cfg.excludedRepositories, ...(opts.exclude ?? [])],
         autoAnalyzeDays: opts.analyze ? cfg.autoAnalyzeDays : undefined,
         log: opts.quiet ? undefined : (m) => console.log(m),
@@ -194,7 +198,7 @@ program
     try {
       const store = openStore();
       const cfg = loadConfig();
-      const r = ingest(store, { sessionId: payload.session_id, excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: 365 });
+      const r = ingest(store, { agent: 'claude-code', sessionId: payload.session_id, excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: 365 });
       store.close();
       log(`session-end ${payload.session_id}: ingested ${r.ingested}, queued ${r.queued}`);
       if (r.queued && cfg.consent.externalAnalysis) {

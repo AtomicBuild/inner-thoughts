@@ -30,6 +30,15 @@ importers:
         specifier: workspace:*
         version: link:../core
 
+  packages/adapter-codex:
+    dependencies:
+      '@inner-thoughts/core':
+        specifier: workspace:*
+        version: link:../core
+      better-sqlite3:
+        specifier: ^13.0.3
+        version: 13.0.3
+
   packages/analysis:
     dependencies:
       '@inner-thoughts/core':
@@ -51,6 +60,9 @@ importers:
       '@inner-thoughts/adapter-claude-code':
         specifier: workspace:*
         version: link:../adapter-claude-code
+      '@inner-thoughts/adapter-codex':
+        specifier: workspace:*
+        version: link:../adapter-codex
       '@inner-thoughts/analysis':
         specifier: workspace:*
         version: link:../analysis

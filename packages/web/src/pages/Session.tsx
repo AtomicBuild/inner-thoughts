@@ -111,7 +111,7 @@ export function SessionPage({ id }: { id: string }) {
 
       {!entry && (
         <div className="card">
-          <p>No journal entry. {session.status === 'captured' ? 'It is queued for analysis (requires analysis consent in Settings).' : 'The session was analyzed and judged trivial (no edits, errors or corrections), so no entry was written.'}</p>
+          <p>No journal entry. {session.status === 'captured' ? 'Use Analyze to queue a journal entry (requires analysis consent in Settings).' : 'The session was analyzed and judged trivial (no edits, errors or corrections), so no entry was written.'}</p>
         </div>
       )}
       {entry && (
