@@ -1,0 +1,162 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { Hono } from 'hono';
+import { serve } from '@hono/node-server';
+import { serveStatic } from '@hono/node-server/serve-static';
+import { computeSignals, renderAsset } from '@inner-thoughts/analysis';
+import { loadConfig, saveConfig, type Store } from '@inner-thoughts/store';
+import type { Approval, Feedback } from '@inner-thoughts/core';
+import { startWorker, type WorkerHandle } from './worker.js';
+import { weeklyReflection } from './reflect.js';
+
+export interface ServerOptions {
+  store: Store;
+  webDist: string; // built UI
+  port?: number;
+  log?: (m: string) => void;
+  worker?: boolean;
+}
+
+const APPROVALS = new Set(['pending', 'approved', 'rejected']);
+const FEEDBACKS = new Set(['useful', 'incorrect', 'completed']);
+
+export function createApp(opts: ServerOptions): { app: Hono; worker: WorkerHandle | null } {
+  const { store } = opts;
+  const log = opts.log ?? (() => {});
+  const worker = opts.worker === false ? null : startWorker(store, log);
+  const app = new Hono();
+
+  app.get('/api/status', (c) => {
+    const cfg = loadConfig();
+    return c.json({ sessions: store.listSessions().length, jobs: store.countJobs('analyze'), analyzing: worker?.current() ?? null, consent: cfg.consent.externalAnalysis, runner: cfg.runner });
+  });
+
+  app.get('/api/config', (c) => c.json(loadConfig()));
+  app.patch('/api/config', async (c) => {
+    const body = (await c.req.json()) as { consent?: boolean; excludedRepositories?: string[]; models?: { small?: string; strong?: string } };
+    const cfg = loadConfig();
+    if (typeof body.consent === 'boolean') cfg.consent.externalAnalysis = body.consent;
+    if (Array.isArray(body.excludedRepositories)) cfg.excludedRepositories = body.excludedRepositories;
+    if (body.models) cfg.models = { ...cfg.models, ...body.models };
+    saveConfig(cfg);
+    return c.json(cfg);
+  });
+
+  app.get('/api/sessions', (c) => c.json(store.listSessions()));
+
+  app.get('/api/sessions/:id', (c) => {
+    const session = store.getSession(c.req.param('id'));
+    if (!session) return c.json({ error: 'not found' }, 404);
+    const events = store.getEvents(session.id);
+    return c.json({ session, signals: computeSignals(events), journal: store.getJournal(session.id) });
+  });
+
+  app.get('/api/sessions/:id/events', (c) => {
+    const id = c.req.param('id');
+    const ids = c.req.query('ids');
+    const events = ids ? store.getEventsByIds(id, ids.split(',')) : store.getEvents(id);
+    return c.json(events);
+  });
+
+  app.post('/api/sessions/:id/analyze', (c) => {
+    const id = c.req.param('id');
+    if (!store.getSession(id)) return c.json({ error: 'not found' }, 404);
+    store.enqueue('analyze', { sessionId: id, force: true });
+    return c.json({ queued: true });
+  });
+
+  app.delete('/api/sessions/:id', (c) => {
+    store.deleteSession(c.req.param('id'));
+    return c.json({ deleted: true });
+  });
+
+  app.get('/api/journal', (c) => c.json(store.listJournal()));
+
+  app.patch('/api/journal/:entryId', async (c) => {
+    const patch = (await c.req.json()) as Record<string, unknown>;
+    store.updateJournal(c.req.param('entryId'), patch);
+    return c.json({ ok: true });
+  });
+
+  app.get('/api/recommendations', (c) => c.json(store.listRecommendations()));
+
+  app.patch('/api/recommendations/:id', async (c) => {
+    const body = (await c.req.json()) as { approval?: string; feedback?: string | null };
+    const patch: { approval?: Approval; feedback?: Feedback | null } = {};
+    if (body.approval !== undefined) {
+      if (!APPROVALS.has(body.approval)) return c.json({ error: 'bad approval' }, 400);
+      patch.approval = body.approval as Approval;
+    }
+    if (body.feedback !== undefined) {
+      if (body.feedback !== null && !FEEDBACKS.has(body.feedback)) return c.json({ error: 'bad feedback' }, 400);
+      patch.feedback = body.feedback as Feedback | null;
+    }
+    const rec = store.updateRecommendation(c.req.param('id'), patch);
+    return rec ? c.json(rec) : c.json({ error: 'not found' }, 404);
+  });
+
+  app.get('/api/recommendations/:id/asset', (c) => {
+    const all = store.listRecommendations();
+    const rec = all.find((r) => r.id === c.req.param('id'));
+    if (!rec) return c.json({ error: 'not found' }, 404);
+    const journal = store.getJournal(rec.sessionId);
+    const session = store.getSession(rec.sessionId);
+    if (!journal || !session) return c.json({ error: 'not found' }, 404);
+    return c.json(renderAsset(rec, journal.entry, session));
+  });
+
+  app.get('/api/search', (c) => {
+    const q = (c.req.query('q') ?? '').trim();
+    return c.json(q.length < 2 ? [] : store.search(q));
+  });
+
+  // Weekly pattern view (PRD P1 pattern recognition): observation counts by
+  // category per ISO week, plus recommendation adoption.
+  app.get('/api/patterns', (c) => {
+    const weeks = Math.min(26, Math.max(1, Number(c.req.query('weeks') ?? 8)));
+    const now = new Date();
+    const day = (now.getUTCDay() + 6) % 7; // Monday = 0
+    const monday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - day));
+    const out = [];
+    for (let i = 0; i < weeks; i++) {
+      const start = new Date(monday.getTime() - i * 7 * 86400000);
+      const end = new Date(start.getTime() + 7 * 86400000);
+      const since = start.toISOString();
+      const until = end.toISOString();
+      out.push({ weekStart: since.slice(0, 10), sessions: store.sessionCountBetween(since, until), categories: store.observationCounts(since, until) });
+    }
+    const recs = store.listRecommendations();
+    const adoption = {
+      total: recs.length,
+      approved: recs.filter((r) => r.approval === 'approved').length,
+      rejected: recs.filter((r) => r.approval === 'rejected').length,
+      completed: recs.filter((r) => r.feedback === 'completed').length,
+      useful: recs.filter((r) => r.feedback === 'useful').length,
+      incorrect: recs.filter((r) => r.feedback === 'incorrect').length,
+    };
+    return c.json({ weeks: out, adoption, allTime: store.observationCounts(null, null), reflection: weeklyReflection(store, 0), previousReflection: weeklyReflection(store, 1) });
+  });
+
+  // Static UI
+  if (fs.existsSync(opts.webDist)) {
+    app.use('/*', serveStatic({ root: path.relative(process.cwd(), opts.webDist) || '.' }));
+    app.get('*', (c) => c.html(fs.readFileSync(path.join(opts.webDist, 'index.html'), 'utf8')));
+  } else {
+    app.get('*', (c) => c.text(`UI not built (expected ${opts.webDist}). Run: pnpm --filter @inner-thoughts/web build`, 503));
+  }
+
+  return { app, worker };
+}
+
+export function startServer(opts: ServerOptions): { url: string; close: () => void } {
+  const { app, worker } = createApp(opts);
+  const port = opts.port ?? 4747;
+  const server = serve({ fetch: app.fetch, port, hostname: '127.0.0.1' });
+  return {
+    url: `http://127.0.0.1:${port}`,
+    close: () => {
+      worker?.stop();
+      server.close();
+    },
+  };
+}

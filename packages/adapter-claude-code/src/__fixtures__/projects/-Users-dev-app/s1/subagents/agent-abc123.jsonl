@@ -1,0 +1,2 @@
+{"parentUuid":null,"isSidechain":true,"agentId":"abc123","type":"user","message":{"role":"user","content":"Search for token usages"},"uuid":"su1","timestamp":"2026-10-01T10:00:02.500Z","sessionId":"s1"}
+{"parentUuid":"su1","isSidechain":true,"agentId":"abc123","type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_s1","role":"assistant","content":[{"type":"text","text":"Found 3 usages."}],"usage":{"input_tokens":3,"output_tokens":4}},"uuid":"sa1","timestamp":"2026-10-01T10:00:02.800Z","sessionId":"s1"}

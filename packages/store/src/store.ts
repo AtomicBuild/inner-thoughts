@@ -1,0 +1,404 @@
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import Database from 'better-sqlite3';
+import type { Event, JournalEntry, Observation, Recommendation, Session } from '@inner-thoughts/core';
+import { MIGRATIONS } from './migrations.js';
+
+export function defaultDataDir(): string {
+  return process.env.INNER_THOUGHTS_HOME ?? path.join(os.homedir(), '.inner-thoughts');
+}
+
+export interface SessionSummary {
+  id: string;
+  title: string | null;
+  repository: string | null;
+  agent: string;
+  model: string | null;
+  startedAt: string;
+  endedAt: string;
+  status: string;
+  userMessages: number;
+  toolCalls: number;
+  toolErrors: number;
+  tokensIn: number;
+  tokensOut: number;
+}
+
+export interface AnalyzerRun {
+  stage: string;
+  promptVersion: string;
+  model: string;
+  tokensIn: number;
+  tokensOut: number;
+  costUsd: number | null;
+}
+
+export interface AnalysisBundle {
+  observations: Observation[];
+  journal: JournalEntry | null;
+  recommendations: Recommendation[];
+  runs: AnalyzerRun[];
+}
+
+export interface JournalView {
+  entry: JournalEntry;
+  recommendations: Recommendation[];
+  observations: Observation[];
+}
+
+export interface JournalListItem {
+  entryId: string;
+  sessionId: string;
+  title: string | null;
+  repository: string | null;
+  startedAt: string;
+  task: string;
+  learning: string;
+}
+
+export interface SearchHit {
+  sessionId: string;
+  title: string | null;
+  startedAt: string;
+  kind: 'event' | 'journal';
+  eventId: string | null;
+  snippet: string;
+}
+
+export interface Job {
+  id: number;
+  kind: string;
+  payload: Record<string, unknown>;
+  attempts: number;
+}
+
+export interface CategoryCount {
+  category: string;
+  rootCause: string | null;
+  count: number;
+  sessions: number;
+}
+
+export interface Store {
+  db: Database.Database;
+  getJournal(sessionId: string): JournalView | null;
+  // Entries already written for other sessions of the same work: same repository and
+  // title, started within `days` of this one. Used to avoid repeating findings when a
+  // session is resumed several times.
+  relatedJournals(sessionId: string, days?: number): Array<{ sessionId: string; startedAt: string; endedAt: string; entry: JournalEntry; recommendations: Recommendation[] }>;
+  listJournal(): JournalListItem[];
+  updateJournal(entryId: string, patch: Partial<Pick<JournalEntry, 'task' | 'successes' | 'friction' | 'improvements' | 'learning' | 'suggestedAction'>>): void;
+  updateRecommendation(id: string, patch: Partial<Pick<Recommendation, 'approval' | 'feedback' | 'adoption' | 'subsequentResult'>>): Recommendation | null;
+  listRecommendations(): Array<Recommendation & { sessionId: string; title: string | null; startedAt: string }>;
+  search(query: string, limit?: number): SearchHit[];
+  getEventsByIds(sessionId: string, ids: string[]): Event[];
+  nextJob(kind: string): Job | null;
+  finishJob(id: number, error?: string): void;
+  countJobs(kind: string): { pending: number; running: number; failed: number };
+  observationCounts(since: string | null, until: string | null): CategoryCount[];
+  sessionCountBetween(since: string | null, until: string | null): number;
+  getSession(id: string): Session | null;
+  getEvents(sessionId: string): Event[];
+  saveAnalysis(sessionId: string, bundle: AnalysisBundle): void;
+  getCheckpoint(sourcePath: string): string | null;
+  setCheckpoint(sourcePath: string, fingerprint: string): void;
+  upsertSession(session: Session, events: Event[]): void;
+  hasSession(id: string): boolean;
+  deleteSession(id: string): void;
+  listSessions(): SessionSummary[];
+  enqueue(kind: string, payload: unknown): void;
+  close(): void;
+}
+
+function migrate(db: Database.Database): void {
+  db.exec('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)');
+  const row = db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number | null };
+  for (let v = row.v ?? 0; v < MIGRATIONS.length; v++) {
+    db.transaction(() => {
+      db.exec(MIGRATIONS[v]);
+      db.prepare('INSERT INTO schema_version(version) VALUES (?)').run(v + 1);
+    })();
+  }
+}
+
+export function openStore(dir = defaultDataDir()): Store {
+  fs.mkdirSync(dir, { recursive: true });
+  const db = new Database(path.join(dir, 'data.db'));
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+  migrate(db);
+
+  const stmts = {
+    getCheckpoint: db.prepare('SELECT fingerprint FROM checkpoints WHERE source_path = ?'),
+    setCheckpoint: db.prepare(
+      `INSERT INTO checkpoints(source_path, fingerprint, updated_at) VALUES (?, ?, datetime('now'))
+       ON CONFLICT(source_path) DO UPDATE SET fingerprint = excluded.fingerprint, updated_at = excluded.updated_at`,
+    ),
+    hasSession: db.prepare('SELECT 1 FROM sessions WHERE id = ?'),
+    upsertSession: db.prepare(
+      `INSERT INTO sessions(id, developer, repository, agent, agent_version, model, title, git_branch, started_at, ended_at, outcome, status, source_path)
+       VALUES (@id, @developer, @repository, @agent, @agentVersion, @model, @title, @gitBranch, @startedAt, @endedAt, @outcome, @status, @sourcePath)
+       ON CONFLICT(id) DO UPDATE SET
+         repository = excluded.repository, agent_version = excluded.agent_version, model = excluded.model,
+         title = excluded.title, git_branch = excluded.git_branch, started_at = excluded.started_at,
+         ended_at = excluded.ended_at, source_path = excluded.source_path`,
+    ),
+    deleteEvents: db.prepare('DELETE FROM events WHERE session_id = ?'),
+    deleteSession: db.prepare('DELETE FROM sessions WHERE id = ?'),
+    insertEvent: db.prepare(
+      `INSERT INTO events(id, session_id, type, role, timestamp, content, parent_id, tool_name, tool_input, tool_use_id,
+         is_error, is_meta, is_sidechain, agent_id, model, tokens_in, tokens_out, tokens_cache_read, tokens_cache_create, seq)
+       VALUES (@id, @sessionId, @type, @role, @timestamp, @content, @parentId, @toolName, @toolInput, @toolUseId,
+         @isError, @isMeta, @isSidechain, @agentId, @model, @tokensIn, @tokensOut, @tokensCacheRead, @tokensCacheCreate, @seq)`,
+    ),
+    listSessions: db.prepare(
+      `SELECT s.id, s.title, s.repository, s.agent, s.model, s.started_at AS startedAt, s.ended_at AS endedAt, s.status,
+         COALESCE(SUM(e.type = 'user_message' AND e.is_meta = 0 AND e.is_sidechain = 0), 0) AS userMessages,
+         COALESCE(SUM(e.type = 'tool_call'), 0) AS toolCalls,
+         COALESCE(SUM(e.type = 'tool_result' AND e.is_error = 1), 0) AS toolErrors,
+         COALESCE(SUM(e.tokens_in), 0) + COALESCE(SUM(e.tokens_cache_read), 0) + COALESCE(SUM(e.tokens_cache_create), 0) AS tokensIn,
+         COALESCE(SUM(e.tokens_out), 0) AS tokensOut
+       FROM sessions s LEFT JOIN events e ON e.session_id = s.id
+       GROUP BY s.id ORDER BY s.started_at DESC`,
+    ),
+    enqueue: db.prepare('INSERT INTO jobs(kind, payload) VALUES (?, ?)'),
+    getSession: db.prepare(
+      `SELECT id, developer, repository, agent, agent_version AS agentVersion, model, title, git_branch AS gitBranch,
+         started_at AS startedAt, ended_at AS endedAt, outcome, status, source_path AS sourcePath FROM sessions WHERE id = ?`,
+    ),
+    getEvents: db.prepare(
+      `SELECT id, session_id AS sessionId, type, role, timestamp, content, parent_id AS parentId, tool_name AS toolName,
+         tool_input AS toolInput, tool_use_id AS toolUseId, is_error AS isError, is_meta AS isMeta, is_sidechain AS isSidechain,
+         agent_id AS agentId, model, tokens_in AS tokensIn, tokens_out AS tokensOut, tokens_cache_read AS tokensCacheRead,
+         tokens_cache_create AS tokensCacheCreate FROM events WHERE session_id = ? ORDER BY seq`,
+    ),
+    deleteObservations: db.prepare('DELETE FROM observations WHERE session_id = ?'),
+    deleteJournal: db.prepare('DELETE FROM journal_entries WHERE session_id = ?'),
+    insertObservation: db.prepare(
+      `INSERT INTO observations(id, session_id, category, description, evidence, suspected_root_cause, confidence)
+       VALUES (@id, @sessionId, @category, @description, @evidence, @suspectedRootCause, @confidence)`,
+    ),
+    insertJournal: db.prepare(
+      `INSERT INTO journal_entries(id, session_id, task, successes, friction, improvements, learning, suggested_action, edited_by_user)
+       VALUES (@id, @sessionId, @task, @successes, @friction, @improvements, @learning, @suggestedAction, 0)`,
+    ),
+    insertRecommendation: db.prepare(
+      `INSERT INTO recommendations(id, journal_entry_id, proposed_action, asset_type, approval, adoption, subsequent_result, feedback)
+       VALUES (@id, @journalEntryId, @proposedAction, @assetType, @approval, @adoption, @subsequentResult, @feedback)`,
+    ),
+    insertRun: db.prepare(
+      `INSERT INTO analyzer_runs(id, session_id, stage, prompt_version, model, tokens_in, tokens_out, cost_usd)
+       VALUES (@id, @sessionId, @stage, @promptVersion, @model, @tokensIn, @tokensOut, @costUsd)`,
+    ),
+    markAnalyzed: db.prepare(`UPDATE sessions SET status = 'analyzed' WHERE id = ?`),
+    relatedJournals: db.prepare(
+      `SELECT j.*, s.id AS sid, s.started_at AS startedAt, s.ended_at AS endedAt FROM sessions me
+         JOIN sessions s ON s.id != me.id AND s.title = me.title AND s.repository IS me.repository
+         JOIN journal_entries j ON j.session_id = s.id
+        WHERE me.id = ? AND ABS(julianday(s.started_at) - julianday(me.started_at)) <= ?
+        ORDER BY s.ended_at`,
+    ),
+    getJournal: db.prepare(
+      `SELECT id, session_id AS sessionId, task, successes, friction, improvements, learning, suggested_action AS suggestedAction,
+         edited_by_user AS editedByUser FROM journal_entries WHERE session_id = ?`,
+    ),
+    getRecommendations: db.prepare(
+      `SELECT id, journal_entry_id AS journalEntryId, proposed_action AS proposedAction, asset_type AS assetType, approval, adoption,
+         subsequent_result AS subsequentResult, feedback FROM recommendations WHERE journal_entry_id = ? ORDER BY rowid`,
+    ),
+    getRecommendation: db.prepare(
+      `SELECT id, journal_entry_id AS journalEntryId, proposed_action AS proposedAction, asset_type AS assetType, approval, adoption,
+         subsequent_result AS subsequentResult, feedback FROM recommendations WHERE id = ?`,
+    ),
+    listRecommendations: db.prepare(
+      `SELECT r.id, r.journal_entry_id AS journalEntryId, r.proposed_action AS proposedAction, r.asset_type AS assetType, r.approval,
+         r.adoption, r.subsequent_result AS subsequentResult, r.feedback, s.id AS sessionId, s.title, s.started_at AS startedAt
+       FROM recommendations r JOIN journal_entries j ON j.id = r.journal_entry_id JOIN sessions s ON s.id = j.session_id
+       ORDER BY s.started_at DESC, r.rowid`,
+    ),
+    getObservations: db.prepare(
+      `SELECT id, session_id AS sessionId, category, description, evidence, suspected_root_cause AS suspectedRootCause, confidence
+       FROM observations WHERE session_id = ? ORDER BY confidence DESC`,
+    ),
+    listJournal: db.prepare(
+      `SELECT j.id AS entryId, s.id AS sessionId, s.title, s.repository, s.started_at AS startedAt, j.task, j.learning
+       FROM journal_entries j JOIN sessions s ON s.id = j.session_id ORDER BY s.started_at DESC`,
+    ),
+    searchEvents: db.prepare(
+      `SELECT e.session_id AS sessionId, s.title, s.started_at AS startedAt, e.id AS eventId,
+         snippet(events_fts, 0, '«', '»', '…', 12) AS snippet
+       FROM events_fts f JOIN events e ON e.rowid = f.rowid JOIN sessions s ON s.id = e.session_id
+       WHERE events_fts MATCH ? AND e.type IN ('user_message', 'assistant_message') ORDER BY rank LIMIT ?`,
+    ),
+    searchJournal: db.prepare(
+      `SELECT s.id AS sessionId, s.title, s.started_at AS startedAt, j.task || ' — ' || j.learning AS snippet
+       FROM journal_entries j JOIN sessions s ON s.id = j.session_id
+       WHERE j.task LIKE ? OR j.learning LIKE ? OR j.successes LIKE ? OR j.friction LIKE ? OR j.improvements LIKE ? OR j.suggested_action LIKE ?
+       ORDER BY s.started_at DESC LIMIT ?`,
+    ),
+    nextJob: db.prepare(`SELECT id, kind, payload, attempts FROM jobs WHERE kind = ? AND status = 'pending' ORDER BY id LIMIT 1`),
+    startJob: db.prepare(`UPDATE jobs SET status = 'running', attempts = attempts + 1, updated_at = datetime('now') WHERE id = ?`),
+    finishJob: db.prepare(`UPDATE jobs SET status = ?, error = ?, updated_at = datetime('now') WHERE id = ?`),
+    countJobs: db.prepare(
+      `SELECT SUM(status = 'pending') AS pending, SUM(status = 'running') AS running, SUM(status = 'failed') AS failed FROM jobs WHERE kind = ?`,
+    ),
+    observationCounts: db.prepare(
+      `SELECT o.category, o.suspected_root_cause AS rootCause, COUNT(*) AS count, COUNT(DISTINCT o.session_id) AS sessions
+       FROM observations o JOIN sessions s ON s.id = o.session_id
+       WHERE (? IS NULL OR s.started_at >= ?) AND (? IS NULL OR s.started_at < ?)
+       GROUP BY o.category, o.suspected_root_cause ORDER BY count DESC`,
+    ),
+    sessionCountBetween: db.prepare(
+      `SELECT COUNT(*) AS n FROM sessions WHERE (? IS NULL OR started_at >= ?) AND (? IS NULL OR started_at < ?)`,
+    ),
+  };
+
+  const parseJournal = (r: Record<string, unknown>): JournalEntry => ({
+    ...(r as unknown as JournalEntry),
+    successes: JSON.parse(r.successes as string),
+    friction: JSON.parse(r.friction as string),
+    improvements: JSON.parse(r.improvements as string),
+    editedByUser: Boolean(r.editedByUser),
+  });
+  const parseObservation = (r: Record<string, unknown>): Observation => ({ ...(r as unknown as Observation), evidence: JSON.parse(r.evidence as string) });
+
+  const ftsQuery = (q: string) =>
+    q
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((t) => `"${t.replace(/"/g, '')}"`)
+      .join(' ');
+
+  const saveAnalysis = db.transaction((sessionId: string, b: AnalysisBundle) => {
+    stmts.deleteObservations.run(sessionId);
+    stmts.deleteJournal.run(sessionId); // recommendations cascade
+    for (const o of b.observations) stmts.insertObservation.run({ ...o, evidence: JSON.stringify(o.evidence) });
+    if (b.journal) {
+      stmts.insertJournal.run({
+        ...b.journal,
+        successes: JSON.stringify(b.journal.successes),
+        friction: JSON.stringify(b.journal.friction),
+        improvements: JSON.stringify(b.journal.improvements),
+      });
+      for (const r of b.recommendations) stmts.insertRecommendation.run(r);
+    }
+    for (const r of b.runs) stmts.insertRun.run({ ...r, id: randomUUID(), sessionId });
+    stmts.markAnalyzed.run(sessionId);
+  });
+
+  const upsertSession = db.transaction((session: Session, events: Event[]) => {
+    stmts.upsertSession.run(session);
+    stmts.deleteEvents.run(session.id);
+    events.forEach((e, seq) =>
+      stmts.insertEvent.run({
+        ...e,
+        isError: e.isError ? 1 : 0,
+        isMeta: e.isMeta ? 1 : 0,
+        isSidechain: e.isSidechain ? 1 : 0,
+        seq,
+      }),
+    );
+  });
+
+  const toEvent = (r: Record<string, unknown>): Event =>
+    ({ ...r, isError: Boolean(r.isError), isMeta: Boolean(r.isMeta), isSidechain: Boolean(r.isSidechain) }) as Event;
+
+  return {
+    db,
+    getJournal: (sessionId) => {
+      const row = stmts.getJournal.get(sessionId) as Record<string, unknown> | undefined;
+      if (!row) return null;
+      const entry = parseJournal(row);
+      return {
+        entry,
+        recommendations: stmts.getRecommendations.all(entry.id) as Recommendation[],
+        observations: (stmts.getObservations.all(sessionId) as Record<string, unknown>[]).map(parseObservation),
+      };
+    },
+    relatedJournals: (sessionId, days = 14) =>
+      (stmts.relatedJournals.all(sessionId, days) as Record<string, unknown>[]).map((r) => ({
+        sessionId: r.sid as string,
+        startedAt: r.startedAt as string,
+        endedAt: r.endedAt as string,
+        entry: parseJournal(r),
+        recommendations: stmts.getRecommendations.all(r.id) as Recommendation[],
+      })),
+    listJournal: () => stmts.listJournal.all() as JournalListItem[],
+    updateJournal: (entryId, patch) => {
+      const sets: string[] = [];
+      const params: Record<string, unknown> = { id: entryId };
+      const cols: Record<string, string> = { task: 'task', learning: 'learning', suggestedAction: 'suggested_action', successes: 'successes', friction: 'friction', improvements: 'improvements' };
+      for (const [k, v] of Object.entries(patch)) {
+        if (!(k in cols) || v === undefined) continue;
+        sets.push(`${cols[k]} = @${k}`);
+        params[k] = typeof v === 'string' || v === null ? v : JSON.stringify(v);
+      }
+      if (!sets.length) return;
+      db.prepare(`UPDATE journal_entries SET ${sets.join(', ')}, edited_by_user = 1, updated_at = datetime('now') WHERE id = @id`).run(params);
+    },
+    updateRecommendation: (id, patch) => {
+      const cols: Record<string, string> = { approval: 'approval', feedback: 'feedback', adoption: 'adoption', subsequentResult: 'subsequent_result' };
+      const sets: string[] = [];
+      const params: Record<string, unknown> = { id };
+      for (const [k, v] of Object.entries(patch)) {
+        if (!(k in cols) || v === undefined) continue;
+        sets.push(`${cols[k]} = @${k}`);
+        params[k] = v;
+      }
+      if (sets.length) db.prepare(`UPDATE recommendations SET ${sets.join(', ')}, updated_at = datetime('now') WHERE id = @id`).run(params);
+      return (stmts.getRecommendation.get(id) as Recommendation | undefined) ?? null;
+    },
+    listRecommendations: () => stmts.listRecommendations.all() as Array<Recommendation & { sessionId: string; title: string | null; startedAt: string }>,
+    search: (query, limit = 30) => {
+      const like = `%${query}%`;
+      const journal = (stmts.searchJournal.all(like, like, like, like, like, like, limit) as Omit<SearchHit, 'kind' | 'eventId'>[]).map(
+        (h) => ({ ...h, kind: 'journal' as const, eventId: null }),
+      );
+      let events: SearchHit[] = [];
+      try {
+        events = (stmts.searchEvents.all(ftsQuery(query), limit) as Omit<SearchHit, 'kind'>[]).map((h) => ({ ...h, kind: 'event' as const }));
+      } catch {
+        // malformed FTS query: fall back to journal hits only
+      }
+      return [...journal, ...events];
+    },
+    getEventsByIds: (sessionId, ids) => {
+      if (!ids.length) return [];
+      const rows = db
+        .prepare(
+          `SELECT id, session_id AS sessionId, type, role, timestamp, content, parent_id AS parentId, tool_name AS toolName,
+             tool_input AS toolInput, tool_use_id AS toolUseId, is_error AS isError, is_meta AS isMeta, is_sidechain AS isSidechain,
+             agent_id AS agentId, model, tokens_in AS tokensIn, tokens_out AS tokensOut, tokens_cache_read AS tokensCacheRead,
+             tokens_cache_create AS tokensCacheCreate FROM events WHERE session_id = ? AND id IN (${ids.map(() => '?').join(',')}) ORDER BY seq`,
+        )
+        .all(sessionId, ...ids) as Record<string, unknown>[];
+      return rows.map(toEvent);
+    },
+    nextJob: (kind) => {
+      const row = stmts.nextJob.get(kind) as { id: number; kind: string; payload: string; attempts: number } | undefined;
+      if (!row) return null;
+      stmts.startJob.run(row.id);
+      return { ...row, payload: JSON.parse(row.payload) as Record<string, unknown> };
+    },
+    finishJob: (id, error) => void stmts.finishJob.run(error ? 'failed' : 'done', error ?? null, id),
+    countJobs: (kind) => {
+      const r = stmts.countJobs.get(kind) as { pending: number | null; running: number | null; failed: number | null };
+      return { pending: r.pending ?? 0, running: r.running ?? 0, failed: r.failed ?? 0 };
+    },
+    observationCounts: (since, until) => stmts.observationCounts.all(since, since, until, until) as CategoryCount[],
+    sessionCountBetween: (since, until) => (stmts.sessionCountBetween.get(since, since, until, until) as { n: number }).n,
+    getSession: (id) => (stmts.getSession.get(id) as Session | undefined) ?? null,
+    getEvents: (id) => (stmts.getEvents.all(id) as Record<string, unknown>[]).map(toEvent),
+    saveAnalysis,
+    getCheckpoint: (p) => (stmts.getCheckpoint.get(p) as { fingerprint: string } | undefined)?.fingerprint ?? null,
+    setCheckpoint: (p, f) => void stmts.setCheckpoint.run(p, f),
+    hasSession: (id) => stmts.hasSession.get(id) !== undefined,
+    upsertSession,
+    deleteSession: (id) => void stmts.deleteSession.run(id),
+    listSessions: () => stmts.listSessions.all() as SessionSummary[],
+    enqueue: (kind, payload) => void stmts.enqueue.run(kind, JSON.stringify(payload)),
+    close: () => db.close(),
+  };
+}

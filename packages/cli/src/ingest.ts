@@ -1,0 +1,88 @@
+// Ingestion pipeline: discover → parse → redact → store → enqueue analysis.
+// Idempotent: a session whose files did not change is skipped via checkpoint;
+// a changed one is re-parsed and its events replaced.
+import * as fs from 'node:fs';
+import { discoverSessions, parseSession, type SessionSource } from '@inner-thoughts/adapter-claude-code';
+import { isExcludedRepository, redact } from '@inner-thoughts/redaction';
+import type { Store } from '@inner-thoughts/store';
+import type { Event } from '@inner-thoughts/core';
+
+export interface IngestOptions {
+  baseDir?: string;
+  sessionId?: string;
+  excludedRepositories?: string[];
+  autoAnalyzeDays?: number; // undefined = never enqueue
+  log?: (msg: string) => void;
+}
+
+export interface IngestResult {
+  discovered: number;
+  ingested: number;
+  skipped: number;
+  excluded: number;
+  empty: number;
+  redactions: number;
+  queued: number;
+}
+
+function fingerprint(src: SessionSource): string {
+  const files = [src.mainPath, ...src.subagentPaths, ...(src.customTitlePath ? [src.customTitlePath] : [])];
+  return files
+    .map((f) => {
+      const st = fs.statSync(f);
+      return `${f}:${st.size}:${st.mtimeMs}`;
+    })
+    .join('|');
+}
+
+function redactEvent(e: Event): { event: Event; hits: number } {
+  const content = redact(e.content);
+  const input = e.toolInput ? redact(e.toolInput) : null;
+  return {
+    event: { ...e, content: content.text, toolInput: input ? input.text : e.toolInput },
+    hits: content.total + (input?.total ?? 0),
+  };
+}
+
+export function ingest(store: Store, opts: IngestOptions = {}): IngestResult {
+  const log = opts.log ?? (() => {});
+  const res: IngestResult = { discovered: 0, ingested: 0, skipped: 0, excluded: 0, empty: 0, redactions: 0, queued: 0 };
+  let sources = discoverSessions(opts.baseDir);
+  if (opts.sessionId) sources = sources.filter((s) => s.sessionId === opts.sessionId);
+  res.discovered = sources.length;
+
+  for (const src of sources) {
+    const fp = fingerprint(src);
+    if (store.getCheckpoint(src.mainPath) === fp) {
+      res.skipped++;
+      continue;
+    }
+    const parsed = parseSession(src);
+    if (!parsed) {
+      res.empty++;
+      store.setCheckpoint(src.mainPath, fp);
+      continue;
+    }
+    if (isExcludedRepository(parsed.session.repository, opts.excludedRepositories ?? [])) {
+      res.excluded++;
+      store.setCheckpoint(src.mainPath, fp);
+      continue;
+    }
+    const events: Event[] = [];
+    for (const e of parsed.events) {
+      const r = redactEvent(e);
+      res.redactions += r.hits;
+      events.push(r.event);
+    }
+    const isNew = !store.hasSession(parsed.session.id);
+    store.upsertSession(parsed.session, events);
+    store.setCheckpoint(src.mainPath, fp);
+    if (opts.autoAnalyzeDays !== undefined && Date.parse(parsed.session.endedAt) >= Date.now() - opts.autoAnalyzeDays * 86400000) {
+      store.enqueue('analyze', { sessionId: parsed.session.id });
+      res.queued++;
+    }
+    res.ingested++;
+    log(`${isNew ? 'new' : 'updated'} ${parsed.session.id} (${events.length} events) ${parsed.session.title ?? ''}`);
+  }
+  return res;
+}
