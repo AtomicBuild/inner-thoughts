@@ -91,7 +91,7 @@ export interface Store {
   listJournal(): JournalListItem[];
   updateJournal(entryId: string, patch: Partial<Pick<JournalEntry, 'task' | 'successes' | 'friction' | 'improvements' | 'learning' | 'suggestedAction'>>): void;
   updateRecommendation(id: string, patch: Partial<Pick<Recommendation, 'approval' | 'feedback' | 'adoption' | 'subsequentResult'>>): Recommendation | null;
-  listRecommendations(): Array<Recommendation & { sessionId: string; title: string | null; startedAt: string }>;
+  listRecommendations(): Array<Recommendation & { sessionId: string; title: string | null; startedAt: string; repository: string | null }>;
   search(query: string, limit?: number): SearchHit[];
   getEventsByIds(sessionId: string, ids: string[]): Event[];
   nextJob(kind: string): Job | null;
@@ -214,7 +214,7 @@ export function openStore(dir = defaultDataDir()): Store {
     ),
     listRecommendations: db.prepare(
       `SELECT r.id, r.journal_entry_id AS journalEntryId, r.proposed_action AS proposedAction, r.asset_type AS assetType, r.approval,
-         r.adoption, r.subsequent_result AS subsequentResult, r.feedback, s.id AS sessionId, s.title, s.started_at AS startedAt
+         r.adoption, r.subsequent_result AS subsequentResult, r.feedback, s.id AS sessionId, s.title, s.started_at AS startedAt, s.repository AS repository
        FROM recommendations r JOIN journal_entries j ON j.id = r.journal_entry_id JOIN sessions s ON s.id = j.session_id
        ORDER BY s.started_at DESC, r.rowid`,
     ),
@@ -350,7 +350,7 @@ export function openStore(dir = defaultDataDir()): Store {
       if (sets.length) db.prepare(`UPDATE recommendations SET ${sets.join(', ')}, updated_at = datetime('now') WHERE id = @id`).run(params);
       return (stmts.getRecommendation.get(id) as Recommendation | undefined) ?? null;
     },
-    listRecommendations: () => stmts.listRecommendations.all() as Array<Recommendation & { sessionId: string; title: string | null; startedAt: string }>,
+    listRecommendations: () => stmts.listRecommendations.all() as Array<Recommendation & { sessionId: string; title: string | null; startedAt: string; repository: string | null }>,
     search: (query, limit = 30) => {
       const like = `%${query}%`;
       const journal = (stmts.searchJournal.all(like, like, like, like, like, like, limit) as Omit<SearchHit, 'kind' | 'eventId'>[]).map(

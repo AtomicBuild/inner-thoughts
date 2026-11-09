@@ -62,7 +62,8 @@ export function createApp(opts: ServerOptions): { app: Hono; worker: WorkerHandl
     const id = c.req.param('id');
     if (!store.getSession(id)) return c.json({ error: 'not found' }, 404);
     store.enqueue('analyze', { sessionId: id, force: true });
-    return c.json({ queued: true });
+    const cfg = loadConfig();
+    return c.json({ queued: true, consentRequired: !cfg.consent.externalAnalysis });
   });
 
   app.delete('/api/sessions/:id', (c) => {

@@ -32,8 +32,8 @@ export interface Patterns {
   weeks: Array<{ weekStart: string; sessions: number; categories: Array<{ category: string; rootCause: string | null; count: number; sessions: number }> }>;
   adoption: { total: number; approved: number; rejected: number; completed: number; useful: number; incorrect: number };
   allTime: Array<{ category: string; rootCause: string | null; count: number; sessions: number }>;
-  reflection: { weekStart: string; text: string };
-  previousReflection: { weekStart: string; text: string };
+  reflection: { weekStart: string; sessions: number; previousSessions: number; openRecommendations: number; text: string };
+  previousReflection: { weekStart: string; sessions: number; previousSessions: number; openRecommendations: number; text: string };
 }
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
@@ -48,12 +48,12 @@ export const api = {
   journal: () => req<Array<{ entryId: string; sessionId: string; title: string | null; repository: string | null; startedAt: string; task: string; learning: string }>>('/api/journal'),
   session: (id: string) => req<SessionDetail>(`/api/sessions/${id}`),
   events: (id: string, ids?: string[]) => req<Event[]>(`/api/sessions/${id}/events${ids ? `?ids=${ids.join(',')}` : ''}`),
-  analyze: (id: string) => req<{ queued: boolean }>(`/api/sessions/${id}/analyze`, { method: 'POST' }),
+  analyze: (id: string) => req<{ queued: boolean; consentRequired: boolean }>(`/api/sessions/${id}/analyze`, { method: 'POST' }),
   deleteSession: (id: string) => req<{ deleted: boolean }>(`/api/sessions/${id}`, { method: 'DELETE' }),
   updateJournal: (entryId: string, patch: Partial<JournalEntry>) => req<{ ok: true }>(`/api/journal/${entryId}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   updateRecommendation: (id: string, patch: { approval?: string; feedback?: string | null }) =>
     req<Recommendation>(`/api/recommendations/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
-  recommendations: () => req<Array<Recommendation & { sessionId: string; title: string | null; startedAt: string }>>('/api/recommendations'),
+  recommendations: () => req<Array<Recommendation & { sessionId: string; title: string | null; startedAt: string; repository: string | null }>>('/api/recommendations'),
   asset: (id: string) => req<{ filename: string; text: string }>(`/api/recommendations/${id}/asset`),
   search: (q: string) => req<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),
   patterns: (weeks = 8) => req<Patterns>(`/api/patterns?weeks=${weeks}`),

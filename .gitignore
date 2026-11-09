@@ -4,3 +4,4 @@ dist/
 *.db
 packages/cli/*.tgz
 packages/cli/web/
+*.tsbuildinfo
