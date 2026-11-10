@@ -74,6 +74,11 @@ export interface Job {
   attempts: number;
 }
 
+export interface AnalysisJobStatus {
+  status: 'pending' | 'running' | 'done' | 'failed';
+  error: string | null;
+}
+
 export interface CategoryCount {
   category: string;
   rootCause: string | null;
@@ -97,6 +102,7 @@ export interface Store {
   nextJob(kind: string): Job | null;
   finishJob(id: number, error?: string): void;
   countJobs(kind: string): { pending: number; running: number; failed: number };
+  latestAnalysisJob(sessionId: string): AnalysisJobStatus | null;
   observationCounts(since: string | null, until: string | null): CategoryCount[];
   sessionCountBetween(since: string | null, until: string | null): number;
   getSession(id: string): Session | null;
@@ -244,6 +250,7 @@ export function openStore(dir = defaultDataDir()): Store {
     countJobs: db.prepare(
       `SELECT SUM(status = 'pending') AS pending, SUM(status = 'running') AS running, SUM(status = 'failed') AS failed FROM jobs WHERE kind = ?`,
     ),
+    latestAnalysisJob: db.prepare(`SELECT status, error FROM jobs WHERE kind = 'analyze' AND json_extract(payload, '$.sessionId') = ? ORDER BY id DESC LIMIT 1`),
     observationCounts: db.prepare(
       `SELECT o.category, o.suspected_root_cause AS rootCause, COUNT(*) AS count, COUNT(DISTINCT o.session_id) AS sessions
        FROM observations o JOIN sessions s ON s.id = o.session_id
@@ -387,6 +394,7 @@ export function openStore(dir = defaultDataDir()): Store {
       const r = stmts.countJobs.get(kind) as { pending: number | null; running: number | null; failed: number | null };
       return { pending: r.pending ?? 0, running: r.running ?? 0, failed: r.failed ?? 0 };
     },
+    latestAnalysisJob: (id) => (stmts.latestAnalysisJob.get(id) as AnalysisJobStatus | undefined) ?? null,
     observationCounts: (since, until) => stmts.observationCounts.all(since, since, until, until) as CategoryCount[],
     sessionCountBetween: (since, until) => (stmts.sessionCountBetween.get(since, since, until, until) as { n: number }).n,
     getSession: (id) => (stmts.getSession.get(id) as Session | undefined) ?? null,

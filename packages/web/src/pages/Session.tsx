@@ -71,17 +71,20 @@ export function SessionPage({ id }: { id: string }) {
   const [showAll, setShowAll] = useState(false);
   const [all, setAll] = useState<Event[]>([]);
   const [err, setErr] = useState<string | null>(null);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [requestingAnalysis, setRequestingAnalysis] = useState(false);
   const load = () => api.session(sid).then(setD).catch((e) => setErr(String(e)));
   useEffect(() => {
+    setAnalysisError(null);
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sid]);
   useEffect(() => {
-    if (!d || d.session.status === 'analyzed') return;
+    if (!d || (d.session.status === 'analyzed' && d.analysis?.status !== 'pending' && d.analysis?.status !== 'running')) return;
     const t = setInterval(load, 5000);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [d?.session.status]);
+  }, [sid, d?.session.status, d?.analysis?.status]);
 
   if (err) return <p className="error">{err}</p>;
   if (!d) return <p className="muted">Loading…</p>;
@@ -96,9 +99,16 @@ export function SessionPage({ id }: { id: string }) {
       <div className="toolbar">
         <a href="#/">← Sessions</a>
         <span className="grow" />
-        <button onClick={() => api.analyze(sid).then(load)}>{journal ? 'Re-analyze' : 'Analyze'}</button>
+        <button disabled={requestingAnalysis || d.analysis?.status === 'pending' || d.analysis?.status === 'running'} onClick={() => {
+          setAnalysisError(null); setRequestingAnalysis(true);
+          api.analyze(sid).then(load).catch((e: Error) => setAnalysisError(e.message)).finally(() => setRequestingAnalysis(false));
+        }}>{journal ? 'Re-analyze' : 'Analyze'}</button>
         <button className="danger" onClick={() => { if (confirm('Delete this session and its journal? This cannot be undone.')) api.deleteSession(sid).then(() => (location.hash = '#/')); }}>Delete</button>
       </div>
+      {analysisError && <p className="error" role="alert">{analysisError} <a href="#/settings">Open Settings</a></p>}
+      {d.analysis?.status === 'pending' && <p className="muted" role="status">Analysis queued. Results will appear when it completes.</p>}
+      {d.analysis?.status === 'running' && <p className="muted" role="status">Analyzing this session…</p>}
+      {d.analysis?.status === 'failed' && <p className="error" role="alert">Analysis failed: {d.analysis.error} Check <a href="#/settings">Settings</a>, then retry Analyze.</p>}
       <h2>{session.title ?? session.id}</h2>
       <p className="muted">
         {fmtDate(session.startedAt)} · {s.durationMinutes} min · {session.repository?.split('/').pop()} {session.gitBranch && `@ ${session.gitBranch}`} · {session.agent} {session.model && `· ${session.model}`}

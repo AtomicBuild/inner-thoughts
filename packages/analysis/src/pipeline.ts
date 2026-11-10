@@ -1,5 +1,5 @@
-// Session analysis (PRD 5C): signals (code) → observations (small model) →
-// journal + recommendations (strong model only when the session is complicated).
+// Session analysis: signals → observations → journal + recommendations.
+// Both model stages inherit the source CLI’s configured model.
 // Runs after the session ended; nothing here is on the developer's critical path.
 import { randomUUID } from 'node:crypto';
 import type { Event, JournalEntry, Observation, Recommendation, Session } from '@inner-thoughts/core';
@@ -13,7 +13,6 @@ import type { LlmRunner } from './runner.js';
 
 export interface AnalysisOptions {
   runner: LlmRunner | null; // null = no consent for external analysis: signals only
-  models: { small: string; strong: string };
   log?: (msg: string) => void;
 }
 
@@ -24,7 +23,7 @@ export interface AnalysisResult {
   journal: JournalEntry | null;
   recommendations: Recommendation[];
   dropped: number; // observations discarded for citing evidence that does not exist
-  costUsd: number;
+  costUsd: number | null;
   skipped: string | null; // why no journal was written (trivial session), or null
   continues: string[]; // earlier sessions of the same work whose entries were passed as context
 }
@@ -65,15 +64,14 @@ export async function analyzeSession(store: Store, sessionId: string, opts: Anal
   if (digest.truncated) log('digest truncated to fit the budget');
   const runs: Parameters<Store['saveAnalysis']>[1]['runs'] = [];
 
-  // 1. Observations (small model)
+  // 1. Observations
   const obsRes = await opts.runner.complete({
     system: obsPrompt.SYSTEM,
     user: `${digest.text}\n\n${obsPrompt.instructions()}`,
     schema: obsPrompt.SCHEMA,
-    model: opts.models.small,
   });
   runs.push({ stage: 'observations', promptVersion: obsPrompt.VERSION, model: obsRes.model, tokensIn: obsRes.tokensIn, tokensOut: obsRes.tokensOut, costUsd: obsRes.costUsd });
-  result.costUsd += obsRes.costUsd ?? 0;
+  result.costUsd = obsRes.costUsd;
   const obsOut = obsRes.json as obsPrompt.ObservationsOutput;
   for (const o of obsOut.observations ?? []) {
     const evidence = resolveEvidence(digest.aliases, o.evidence ?? []);
@@ -93,7 +91,7 @@ export async function analyzeSession(store: Store, sessionId: string, opts: Anal
   }
   log(`observations: ${result.observations.length} kept, ${result.dropped} dropped`);
 
-  // 2. Journal + recommendations (strong model only when it is worth it)
+  // 2. Journal + recommendations
   const idToAlias = new Map([...digest.aliases].map(([a, id]) => [id, a]));
   const obsForPrompt = result.observations.map((o) => ({
     category: o.category,
@@ -101,7 +99,6 @@ export async function analyzeSession(store: Store, sessionId: string, opts: Anal
     root_cause: o.suspectedRootCause,
     evidence: o.evidence.map((id) => idToAlias.get(id)),
   }));
-  const model = signals.complicated ? opts.models.strong : opts.models.small;
   // Resumed sessions share the first message's timestamp, so order by when they ended.
   const related = store.relatedJournals(sessionId).filter((r) => r.endedAt < session.endedAt);
   result.continues = related.map((r) => r.sessionId);
@@ -118,10 +115,9 @@ export async function analyzeSession(store: Store, sessionId: string, opts: Anal
     system: journalPrompt.SYSTEM,
     user: `${digest.text}\n\n${journalPrompt.instructions(JSON.stringify(obsForPrompt, null, 1), { maxRecommendations, previous })}`,
     schema: journalPrompt.SCHEMA,
-    model,
   });
   runs.push({ stage: 'journal', promptVersion: journalPrompt.VERSION, model: jRes.model, tokensIn: jRes.tokensIn, tokensOut: jRes.tokensOut, costUsd: jRes.costUsd });
-  result.costUsd += jRes.costUsd ?? 0;
+  result.costUsd = result.costUsd === null || jRes.costUsd === null ? null : result.costUsd + jRes.costUsd;
   const j = jRes.json as journalPrompt.JournalOutput;
   const finding = (f: { text: string; evidence: string[] }) => ({ text: f.text, evidence: resolveEvidence(digest.aliases, f.evidence ?? []) });
   const journalId = randomUUID();
@@ -146,7 +142,7 @@ export async function analyzeSession(store: Store, sessionId: string, opts: Anal
     subsequentResult: null,
     feedback: null,
   }));
-  log(`journal written with ${model} (${result.recommendations.length} recommendations, $${result.costUsd.toFixed(4)})`);
+  log(`journal written with ${jRes.model} (${result.recommendations.length} recommendations, ${result.costUsd === null ? 'cost not reported by provider' : `$${result.costUsd.toFixed(4)}`})`);
 
   store.saveAnalysis(sessionId, { observations: result.observations, journal: result.journal, recommendations: result.recommendations, runs });
   return result;

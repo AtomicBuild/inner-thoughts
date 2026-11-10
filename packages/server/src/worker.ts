@@ -31,9 +31,9 @@ export function startWorker(store: Store, log: (m: string) => void, intervalMs =
         store.finishJob(job.id);
       } else {
         log(`analyzing ${sessionId.slice(0, 8)} ${session.title ?? ''}`);
-        const runner = createRunner({ runner: cfg.runner, logDir: path.join(defaultDataDir(), 'outbound') });
-        const r = await analyzeSession(store, sessionId, { runner, models: cfg.models });
-        log(`done ${sessionId.slice(0, 8)}: ${r.observations.length} observations, $${r.costUsd.toFixed(3)}`);
+        const runner = createRunner({ agent: session.agent, logDir: path.join(defaultDataDir(), 'outbound') });
+        const r = await analyzeSession(store, sessionId, { runner });
+        log(`done ${sessionId.slice(0, 8)}: ${r.observations.length} observations, ${r.costUsd === null ? 'cost not reported by provider' : `$${r.costUsd.toFixed(3)}`}`);
         store.finishJob(job.id);
       }
     } catch (e) {
