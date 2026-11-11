@@ -46,7 +46,8 @@ describe('source CLI runners', () => {
   it('routes each source to its own CLI and rejects unsupported providers', () => {
     expect(createRunner({ agent: 'codex' }).kind).toBe('codex-cli');
     expect(createRunner({ agent: 'claude-code' }).kind).toBe('claude-cli');
-    expect(() => createRunner({ agent: 'cursor' })).toThrow('not supported');
+    expect(createRunner({ agent: 'cursor' }).kind).toBe('cursor-cli');
+    expect(() => createRunner({ agent: 'unknown' })).toThrow('not supported');
   });
 
   it('inherits Codex config/auth, redacts prompts and logs, closes schemas and cleans temporary files', async () => {

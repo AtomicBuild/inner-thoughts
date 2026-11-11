@@ -12,6 +12,8 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.1.6",
+    "@inner-thoughts/adapter-claude-code": "workspace:*",
+    "@inner-thoughts/adapter-cursor": "workspace:*",
     "@inner-thoughts/analysis": "workspace:*",
     "@inner-thoughts/core": "workspace:*",
     "@inner-thoughts/store": "workspace:*",

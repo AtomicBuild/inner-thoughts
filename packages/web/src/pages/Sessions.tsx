@@ -4,11 +4,14 @@ import { api, type SessionSummary } from '../api';
 // Every captured session, one line each, grouped by month. Lives in Settings:
 // the day-to-day goes through Review and the header search, this list is for
 // checking what was captured and for reaching a session to delete it.
+const AGENT_LABELS: Record<string, string> = { 'claude-code': 'Claude Code', cursor: 'Cursor', codex: 'Codex' };
+const agentLabel = (a: string) => AGENT_LABELS[a] ?? a;
 type Row = SessionSummary & { learning: string | null; pending: number };
 
 export function Sessions() {
   const [rows, setRows] = useState<Row[]>([]);
   const [repo, setRepo] = useState('');
+  const [agent, setAgent] = useState('');
   const [onlyAnalyzed, setOnlyAnalyzed] = useState(false);
   useEffect(() => {
     Promise.all([api.sessions(), api.journal(), api.recommendations()]).then(([sessions, journal, recs]) => {
@@ -20,7 +23,8 @@ export function Sessions() {
   }, []);
 
   const repos = [...new Set(rows.map((r) => r.repository ?? ''))].sort();
-  const shown = rows.filter((r) => (!repo || r.repository === repo) && (!onlyAnalyzed || r.learning !== null));
+  const agents = [...new Set(rows.map((r) => r.agent))].sort();
+  const shown = rows.filter((r) => (!repo || r.repository === repo) && (!agent || r.agent === agent) && (!onlyAnalyzed || r.learning !== null));
   const short = (p: string | null) => p?.split('/').pop() ?? '';
   const toReview = shown.reduce((a, r) => a + r.pending, 0);
   const monthName = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
@@ -43,6 +47,12 @@ export function Sessions() {
             <option key={r} value={r}>{short(r) || '(unknown)'}</option>
           ))}
         </select>
+        <select value={agent} onChange={(e) => setAgent(e.target.value)} aria-label="Agent">
+          <option value="">All agents</option>
+          {agents.map((a) => (
+            <option key={a} value={a}>{agentLabel(a)}</option>
+          ))}
+        </select>
         <label className="muted">
           <input type="checkbox" checked={onlyAnalyzed} onChange={(e) => setOnlyAnalyzed(e.target.checked)} /> analyzed only
         </label>
@@ -59,6 +69,7 @@ export function Sessions() {
                 <span className="mono muted day">{s.startedAt.slice(8, 10)}</span>
                 <a href={`#/session/${s.id}`} title={s.learning ?? undefined}>{s.title ?? <span className="mono">{s.id.slice(0, 8)}</span>}</a>
                 <span className="muted">{short(s.repository)}</span>
+                <span className="tag">{agentLabel(s.agent)}</span>
                 {s.pending > 0 && <span className="tag pending">{s.pending} to review</span>}
               </li>
             ))}

@@ -39,6 +39,12 @@ importers:
         specifier: ^13.0.3
         version: 13.0.3
 
+  packages/adapter-cursor:
+    dependencies:
+      '@inner-thoughts/core':
+        specifier: workspace:*
+        version: link:../core
+
   packages/analysis:
     dependencies:
       '@inner-thoughts/core':
@@ -63,6 +69,9 @@ importers:
       '@inner-thoughts/adapter-codex':
         specifier: workspace:*
         version: link:../adapter-codex
+      '@inner-thoughts/adapter-cursor':
+        specifier: workspace:*
+        version: link:../adapter-cursor
       '@inner-thoughts/analysis':
         specifier: workspace:*
         version: link:../analysis
@@ -102,6 +111,12 @@ importers:
       '@hono/node-server':
         specifier: ^2.1.6
         version: 2.1.6(hono@4.13.16)
+      '@inner-thoughts/adapter-claude-code':
+        specifier: workspace:*
+        version: link:../adapter-claude-code
+      '@inner-thoughts/adapter-cursor':
+        specifier: workspace:*
+        version: link:../adapter-cursor
       '@inner-thoughts/analysis':
         specifier: workspace:*
         version: link:../analysis

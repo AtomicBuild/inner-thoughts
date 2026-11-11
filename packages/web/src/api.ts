@@ -24,12 +24,19 @@ export interface Signals {
 export interface SessionDetail {
   session: { id: string; title: string | null; repository: string | null; agent: string; model: string | null; gitBranch: string | null; startedAt: string; endedAt: string; status: string };
   signals: Signals;
+  provider: Provider;
   journal: { entry: JournalEntry; recommendations: Recommendation[]; observations: Observation[] } | null;
   analysis: { status: 'pending' | 'running' | 'done' | 'failed'; error: string | null } | null;
 }
+export interface Integration {
+  id: string; name: string; available: boolean; enabled: boolean; detected: boolean;
+  sessions: number; lastSessionAt: string | null; analysis: string; hookCommand: string | null;
+  readiness: Provider | null;
+}
+export interface Provider { state: 'ready' | 'not-installed' | 'not-logged-in' | 'unknown'; message: string; fix: string | null }
 export interface Status { sessions: number; jobs: { pending: number; running: number; failed: number }; analyzing: string | null; consent: boolean; runner: string }
 export interface AnalysisConfig {
-  consent: { externalAnalysis: boolean }; excludedRepositories: string[];
+  consent: { externalAnalysis: boolean }; integrations: Record<string, boolean>; excludedRepositories: string[];
 }
 export interface SearchHit { sessionId: string; title: string | null; startedAt: string; kind: 'event' | 'journal'; eventId: string | null; snippet: string }
 
@@ -72,7 +79,7 @@ export const api = {
   recommendations: () => req<Array<{ id: string; sessionId: string; approval: string }>>('/api/recommendations'),
   dashboard: (repo: string) => req<Dashboard>(`/api/dashboard${repo ? `?repo=${encodeURIComponent(repo)}` : ''}`),
   overview: (repo: string) => req<Overview>(`/api/overview?${repo ? `repo=${encodeURIComponent(repo)}` : 'scope=all'}`),
-  session: (id: string) => req<SessionDetail>(`/api/sessions/${id}`),
+  session: (id: string, fresh = false) => req<SessionDetail>(`/api/sessions/${id}${fresh ? '?fresh=1' : ''}`),
   events: (id: string, ids?: string[]) => req<Event[]>(`/api/sessions/${id}/events${ids ? `?ids=${ids.join(',')}` : ''}`),
   analyze: (id: string) => req<{ queued: boolean }>(`/api/sessions/${id}/analyze`, { method: 'POST' }),
   deleteSession: (id: string) => req<{ deleted: boolean }>(`/api/sessions/${id}`, { method: 'DELETE' }),
@@ -82,8 +89,10 @@ export const api = {
   asset: (id: string) => req<{ filename: string; text: string }>(`/api/recommendations/${id}/asset`),
   search: (q: string) => req<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),
   config: () => req<AnalysisConfig>('/api/config'),
-  setConfig: (patch: { consent?: boolean; excludedRepositories?: string[] }) =>
+  setConfig: (patch: { consent?: boolean; integrations?: Record<string, boolean>; excludedRepositories?: string[] }) =>
     req<AnalysisConfig>('/api/config', { method: 'PATCH', body: JSON.stringify(patch) }),
+  integrations: (fresh = false) => req<Integration[]>(`/api/integrations${fresh ? '?fresh=1' : ''}`),
+  importSessions: () => req<{ ingested: number }>('/api/import', { method: 'POST' }),
 };
 
 export const fmtDate = (iso: string) => iso.slice(0, 16).replace('T', ' ');

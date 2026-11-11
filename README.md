@@ -116,7 +116,10 @@ To build the npm package: `pnpm --filter inner-thoughts bundle && cd packages/cl
 
 1. `adapter-claude-code` discovers `~/.claude/projects/**/*.jsonl` (plus
    subagent transcripts); `adapter-codex` discovers active and archived Codex
-   rollouts. Both normalize transcripts into agent-independent events.
+   rollouts; `adapter-cursor` discovers `~/.cursor/projects/*/agent-transcripts`.
+   All normalize transcripts into agent-independent events. Cursor transcripts
+   have no tool results, token usage or model, so those signals are empty for
+   Cursor sessions.
 2. `redaction` strips secrets before anything is stored.
 3. `analysis` computes deterministic signals (errors, retries, user
    corrections, tests, files touched), builds a compact digest, and asks the source CLI’s configured
@@ -143,9 +146,12 @@ claude --plugin-dir /path/to/inner-thoughts/packages/claude-mod
 
 ## Known limits (MVP)
 
-- Claude Code and local Codex rollouts are supported. The Cursor adapter is planned.
-- No daemon: import runs when you run `ingest` or `open`; Claude Code also has a
-  `SessionEnd` hook. Codex does not yet have automatic import hooks.
+- Claude Code, local Codex rollouts and Cursor are supported. Cursor is opt-in
+  (Settings, or `inner-thoughts integrations`). There is no model picker for
+  Cursor: analysis of Cursor sessions runs through `cursor-agent -p` (install
+  the Cursor CLI and `cursor-agent login`) and uses the model Cursor is set to.
+- No daemon: import runs when you run `ingest` or `open`; Claude Code and Cursor
+  also have hooks. Codex does not yet have automatic import hooks.
 - Model-generated analysis uses your existing CLI account and its usage limits.
 - GitHub outcomes and team sync are out of scope. Context injection exists
   only through the Claude Code mod (`packages/claude-mod`).

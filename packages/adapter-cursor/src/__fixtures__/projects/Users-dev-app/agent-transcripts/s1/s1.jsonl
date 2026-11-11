@@ -1,0 +1,9 @@
+{"role":"user","message":{"content":[{"type":"text","text":"<git_diff_from_branch_to_main>\nRelevant Diff: x\n</git_diff_from_branch_to_main>"}]}}
+{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Monday, Sep 7, 2026, 7:52 PM (UTC-3)</timestamp>\n<user_query>\nFix the login token bug\nit expires too early\n</user_query>"}]}}
+{"role":"assistant","message":{"content":[{"type":"text","text":"[REDACTED]"},{"type":"tool_use","name":"Read","input":{"path":"/Users/dev/app/auth.ts"}}]}}
+{"role":"assistant","message":{"content":[{"type":"text","text":"Found it, patching."},{"type":"tool_use","name":"StrReplace","input":{"path":"/Users/dev/app/auth.ts","old_string":"a","new_string":"b"}}]}}
+{"type":"turn_ended","status":"success"}
+{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Monday, Sep 7, 2026, 8:05 PM (UTC-3)</timestamp>\n<user_query>\nno, that is wrong\n</user_query>"}]}}
+{"role":"assistant","message":{"content":[{"type":"text","text":"Sorry, retrying."}]}}
+{"type":"turn_ended","status":"error","error":"Cancelled while awaiting host turn events."}
+{"truncated

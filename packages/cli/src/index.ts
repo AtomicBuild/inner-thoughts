@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { Command, Option } from 'commander';
 import * as path from 'node:path';
-import { openStore, defaultDataDir, loadConfig, saveConfig, configPath } from '@inner-thoughts/store';
+import { openStore, defaultDataDir, loadConfig, saveConfig, configPath, enabledAgents } from '@inner-thoughts/store';
+import { INTEGRATIONS, type AgentId } from '@inner-thoughts/core';
 import { analyzeSession, createRunner, renderAsset, renderJournal } from '@inner-thoughts/analysis';
 import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
@@ -10,8 +11,8 @@ import * as readline from 'node:readline/promises';
 import * as fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { ingest } from './ingest.js';
-import { claudeSettingsPath, hookEntry, installHook, isHookInstalled, uninstallHook } from './hooks.js';
-import { buildOverview, weeklyReflection } from '@inner-thoughts/server';
+import { claudeSettingsPath, cursorHookEntry, cursorHooksPath, hookEntry, installCursorHook, installHook, isCursorHookInstalled, isHookInstalled, uninstallCursorHook, uninstallHook } from './hooks.js';
+import { buildOverview, weeklyReflection, integrationStatuses } from '@inner-thoughts/server';
 
 // Dev: packages/cli/src → packages/web/dist. Packed: dist/ → web/ next to it.
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -24,15 +25,16 @@ const program = new Command()
 
 program
   .command('ingest')
-  .description('Import new or changed Claude Code and Codex sessions into the local store')
-  .addOption(new Option('--agent <agent>', 'session source (default: both; --base-dir selects Claude)').choices(['claude-code', 'codex', 'all']))
+  .description('Import new or changed Claude Code, Codex and Cursor sessions into the local store')
+  .addOption(new Option('--agent <agent>', 'session source (default: the enabled integrations; --base-dir selects Claude)').choices(['claude-code', 'codex', 'cursor', 'all']))
   .option('--session <id>', 'only this session id')
   .option('--base-dir <dir>', 'Claude projects directory (default: ~/.claude/projects)')
   .option('--codex-home <dir>', 'Codex home containing sessions/ and archived_sessions/ (default: CODEX_HOME or ~/.codex)')
+  .option('--cursor-dir <dir>', 'Cursor projects directory (default: ~/.cursor/projects)')
   .option('--exclude <path...>', 'repository paths to skip')
   .option('-q, --quiet', 'no per-session output')
   .option('--no-analyze', 'do not queue recent sessions for analysis')
-  .action((opts: { agent?: 'claude-code' | 'codex' | 'all'; session?: string; baseDir?: string; codexHome?: string; exclude?: string[]; quiet?: boolean; analyze: boolean }) => {
+  .action((opts: { agent?: AgentId | 'all'; session?: string; baseDir?: string; codexHome?: string; cursorDir?: string; exclude?: string[]; quiet?: boolean; analyze: boolean }) => {
     const store = openStore();
     const cfg = loadConfig();
     try {
@@ -41,6 +43,8 @@ program
         sessionId: opts.session,
         baseDir: opts.baseDir,
         codexHome: opts.codexHome,
+        cursorDir: opts.cursorDir,
+        agents: enabledAgents(cfg),
         excludedRepositories: [...cfg.excludedRepositories, ...(opts.exclude ?? [])],
         autoAnalyzeDays: opts.analyze ? cfg.autoAnalyzeDays : undefined,
         log: opts.quiet ? undefined : (m) => console.log(m),
@@ -129,10 +133,10 @@ program
     const store = openStore();
     const cfg = loadConfig();
     if (opts.ingest) {
-      const r = ingest(store, { excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: cfg.autoAnalyzeDays });
+      const r = ingest(store, { agents: enabledAgents(cfg), excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: cfg.autoAnalyzeDays });
       console.log(`ingest: ${r.ingested} new/changed, ${r.skipped} unchanged, ${r.queued} queued for analysis`);
     }
-    const { url } = startServer({ store, webDist: WEB_DIST, port: Number(opts.port), log: (m) => console.log(`· ${m}`) });
+    const { url } = startServer({ store, webDist: WEB_DIST, importSessions: () => { const c = loadConfig(); return ingest(store, { agents: enabledAgents(c), excludedRepositories: c.excludedRepositories, autoAnalyzeDays: c.autoAnalyzeDays }); }, port: Number(opts.port), log: (m) => console.log(`· ${m}`) });
     console.log(`Inner Thoughts at ${url}  (Ctrl+C to stop)`);
     if (!cfg.consent.externalAnalysis) console.log('analysis is off: enable it in Settings or with `inner-thoughts config consent on`');
     if (opts.browser) exec(`${process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'start' : 'xdg-open'} ${url}`);
@@ -148,17 +152,37 @@ async function ask(question: string, def: boolean): Promise<boolean> {
 
 program
   .command('init')
-  .description('Set up the local store, the Claude Code hook and analysis consent')
+  .description('Set up the local store, pick your coding agents, install their hooks and set analysis consent')
   .option('-y, --yes', 'accept defaults without asking (hook on, consent unchanged)')
   .option('--consent <on|off>', 'set analysis consent without asking')
-  .option('--no-hook', 'do not install the Claude Code hook')
-  .action(async (opts: { yes?: boolean; consent?: string; hook: boolean }) => {
+  .option('--integrations <list>', 'agents to import from, comma-separated: claude-code,cursor (default: ask)')
+  .option('--no-hook', 'do not install the Claude Code / Cursor hooks')
+  .action(async (opts: { yes?: boolean; consent?: string; integrations?: string; hook: boolean }) => {
     const dir = defaultDataDir();
     const store = openStore();
     const cfg = loadConfig();
     console.log(`Data directory: ${dir} (local SQLite, nothing leaves this machine unless you consent below)`);
 
-    if (opts.hook) {
+    // Which agents to read sessions from. Detected ones default to on.
+    const statuses = await integrationStatuses(store, cfg);
+    if (opts.integrations !== undefined) {
+      const wanted = new Set(opts.integrations.split(',').map((x) => x.trim()));
+      for (const st of statuses) cfg.integrations[st.id] = st.available && wanted.has(st.id);
+    } else {
+      console.log('\nWhich coding agents do you use? Sessions are only read from the ones you pick.');
+      for (const st of statuses) {
+        if (!st.available) {
+          console.log(`  ${st.name}: coming soon`);
+          continue;
+        }
+        const label = `Import ${st.name} sessions${st.detected ? '' : ' (not found on this machine)'}?`;
+        cfg.integrations[st.id] = opts.yes ? st.detected : await ask(label, st.detected);
+      }
+    }
+    saveConfig(cfg);
+    console.log(`integrations: ${enabledAgents(cfg).join(', ') || 'none'}`);
+
+    if (opts.hook && cfg.integrations['claude-code']) {
       const entry = hookEntry();
       console.log(`\nClaude Code hook to add to ${claudeSettingsPath()} under hooks.SessionEnd:\n${JSON.stringify(entry, null, 2)}`);
       if (isHookInstalled()) console.log('(already installed; it will be refreshed)');
@@ -169,15 +193,24 @@ program
       } else console.log('hook skipped; run `inner-thoughts init` again later or use `inner-thoughts open` to import manually');
     }
 
+    if (opts.hook && cfg.integrations.cursor) {
+      console.log(`\nCursor hook to add to ${cursorHooksPath()} under hooks.stop:\n${JSON.stringify(cursorHookEntry(), null, 2)}`);
+      if (isCursorHookInstalled()) console.log('(already installed; it will be refreshed)');
+      if (opts.yes || (await ask('Install this hook?', true))) {
+        const { path: p } = installCursorHook();
+        console.log(`hook installed in ${p} (backup: ${p}.bak-inner-thoughts)`);
+      } else console.log('Cursor hook skipped');
+    }
+
     if (opts.consent === 'on' || opts.consent === 'off') cfg.consent.externalAnalysis = opts.consent === 'on';
     else if (!opts.yes) {
-      console.log(`\nJournal entries need a model. With consent, redacted session digests are sent through the session provider’s CLI login and configured model. Everything sent is logged in ${path.join(dir, 'outbound')}.`);
+      console.log(`\nJournal entries need a model. With consent, redacted session digests are sent through the agent that produced them: your Claude Code, Codex or Cursor login and the model it is set to. Everything sent is logged in ${path.join(dir, 'outbound')}.`);
       cfg.consent.externalAnalysis = await ask('Enable analysis?', cfg.consent.externalAnalysis);
     }
     saveConfig(cfg);
     console.log(`analysis consent: ${cfg.consent.externalAnalysis ? 'on' : 'off'}`);
 
-    const r = ingest(store, { excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: cfg.autoAnalyzeDays });
+    const r = ingest(store, { agents: enabledAgents(cfg), excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: cfg.autoAnalyzeDays });
     console.log(`imported ${r.ingested} sessions (${r.queued} recent ones queued for analysis, ${r.redactions} redactions)`);
     store.close();
     console.log('\nNext: `inner-thoughts open` to browse the journal.');
@@ -185,12 +218,13 @@ program
 
 program
   .command('session-end', { hidden: true })
-  .description('Claude Code SessionEnd hook: import the finished session and analyze it in the background')
-  .action(async () => {
-    if (process.env.INNER_THOUGHTS_HOOK_ACTIVE) return; // our own claude -p runs end sessions too
+  .description('Claude Code SessionEnd / Cursor stop hook: import the session and analyze it in the background')
+  .option('--agent <agent>', 'claude-code | cursor', 'claude-code')
+  .action(async (opts: { agent: string }) => {
+    if (process.env.INNER_THOUGHTS_HOOK_ACTIVE) return; // our own claude -p / cursor-agent runs end sessions too
     let input = '';
     for await (const chunk of process.stdin) input += chunk;
-    let payload: { session_id?: string; transcript_path?: string } = {};
+    let payload: { session_id?: string; conversation_id?: string; transcript_path?: string } = {};
     try {
       payload = JSON.parse(input) as typeof payload;
     } catch {
@@ -201,9 +235,14 @@ program
     try {
       const store = openStore();
       const cfg = loadConfig();
-      const r = ingest(store, { agent: 'claude-code', sessionId: payload.session_id, excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: 365 });
+      const cursor = opts.agent === 'cursor';
+      const sessionId = cursor ? payload.conversation_id : payload.session_id;
+      // A Cursor `stop` fires after every turn, so the session is not done: import only.
+      const agent = cursor ? 'cursor' : 'claude-code';
+      if (!cfg.integrations[agent]) return log(`session-end ${agent}: integration is off, skipped`);
+      const r = ingest(store, { sessionId, agents: [agent], excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: cursor ? undefined : 365 });
       store.close();
-      log(`session-end ${payload.session_id}: ingested ${r.ingested}, queued ${r.queued}`);
+      log(`session-end ${opts.agent} ${sessionId}: ingested ${r.ingested}, queued ${r.queued}`);
       if (r.queued && cfg.consent.externalAnalysis) {
         const out = fs.openSync(logPath, 'a');
         const child = spawn(process.argv[0], [process.argv[1], 'work'], { detached: true, stdio: ['ignore', out, out], env: { ...process.env, INNER_THOUGHTS_HOOK_ACTIVE: '1' } });
@@ -248,9 +287,18 @@ program
 
 program
   .command('hook')
-  .description('Manage the Claude Code hook: status | install | uninstall')
+  .description('Manage the Claude Code or Cursor hook: status | install | uninstall')
   .argument('[action]', 'status | install | uninstall', 'status')
-  .action((action: string) => {
+  .option('--agent <agent>', 'claude-code | cursor', 'claude-code')
+  .action((action: string, opts: { agent: string }) => {
+    if (opts.agent === 'cursor') {
+      if (action === 'install') console.log(`installed in ${installCursorHook().path}`);
+      else if (action === 'uninstall') {
+        uninstallCursorHook();
+        console.log('removed');
+      } else console.log(`hook ${isCursorHookInstalled() ? 'installed' : 'not installed'} (${cursorHooksPath()})`);
+      return;
+    }
     if (action === 'install') {
       const { path: p } = installHook();
       console.log(`installed in ${p}`);
@@ -258,6 +306,42 @@ program
       uninstallHook();
       console.log('removed');
     } else console.log(`hook ${isHookInstalled() ? 'installed' : 'not installed'} (${claudeSettingsPath()})`);
+  });
+
+program
+  .command('integrations')
+  .description('Show or change which coding agents sessions are imported from: [list | enable <agent> | disable <agent>]')
+  .argument('[action]', 'list | enable | disable', 'list')
+  .argument('[agent]', INTEGRATIONS.map((i) => i.id).join(' | '))
+  .action(async (action: string, agent?: string) => {
+    const cfg = loadConfig();
+    if (action === 'enable' || action === 'disable') {
+      const info = INTEGRATIONS.find((i) => i.id === agent);
+      if (!info) {
+        console.error(`unknown agent "${agent ?? ''}"; choose one of: ${INTEGRATIONS.map((i) => i.id).join(', ')}`);
+        process.exitCode = 1;
+        return;
+      }
+      if (action === 'enable' && !info.available) {
+        console.error(`${info.name} is not supported yet`);
+        process.exitCode = 1;
+        return;
+      }
+      cfg.integrations[info.id as AgentId] = action === 'enable';
+      saveConfig(cfg);
+    } else if (action !== 'list') {
+      console.error('usage: integrations [list | enable <agent> | disable <agent>]');
+      process.exitCode = 1;
+      return;
+    }
+    const store = openStore();
+    for (const st of await integrationStatuses(store, cfg)) {
+      const state = !st.available ? 'coming soon' : st.enabled ? 'on' : 'off';
+      const found = st.available ? (st.detected ? 'found on this machine' : 'not found on this machine') : '';
+      console.log(`${st.name.padEnd(12)} ${state.padEnd(12)} ${found}${st.sessions ? ` · ${st.sessions} sessions imported` : ''}`);
+      if (st.readiness && st.readiness.state !== 'ready' && st.readiness.state !== 'unknown') console.log(`             ! ${st.readiness.message} Run: ${st.readiness.fix}`);
+    }
+    store.close();
   });
 
 program
