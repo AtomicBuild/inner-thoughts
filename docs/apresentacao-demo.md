@@ -8,7 +8,7 @@ pnpm cli open
 
 Deixe abertas, em abas:
 1. http://127.0.0.1:4747/#/sessions/1b4ebdf5-… (SQLAlchemy session parameter convention)
-2. http://127.0.0.1:4747/#/patterns
+2. http://127.0.0.1:4747/#/ (Review: dashboard com tendências e triagem)
 
 Zoom do navegador em 125%. Feche o terminal com logs.
 
@@ -34,7 +34,7 @@ consentimento explícito, log do que sai.
   aparece o texto pronto para colar num CLAUDE.md / checklist. "Ele nunca
   escreve no repo; você decide."
 - Dar `useful` numa rec. "Esse feedback é o que vai calibrar os prompts."
-- Trocar para Patterns: tabela por categoria + reflexão da semana.
+- Voltar para Review: fricção por semana por causa raiz, correções por sessão, fricções mais frequentes.
   "Em 13 sessões do broker: 72 observações, as campeãs foram
   incomplete-requirements e tooling-limitation."
 

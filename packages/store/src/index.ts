@@ -7,6 +7,7 @@ export {
   type AnalyzerRun,
   type JournalView,
   type JournalListItem,
+  type Lesson,
   type SearchHit,
   type Job,
   type CategoryCount,

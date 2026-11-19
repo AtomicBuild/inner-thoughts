@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, fmtDate, fmtTokens, type Event, type Finding, type JournalEntry, type Recommendation, type SessionDetail } from '../api';
-import { RecommendationCard } from './Recommendations';
+import { RecommendationCard } from './RecommendationCard';
 
 function EventView({ e }: { e: Event }) {
   const who = e.type === 'user_message' ? 'You' : e.type === 'assistant_message' ? 'Agent' : e.type === 'tool_call' ? `Tool ${e.toolName}` : e.type === 'tool_result' ? `Result${e.isError ? ' (error)' : ''}` : 'System';

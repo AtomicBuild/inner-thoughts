@@ -48,6 +48,20 @@ export interface JournalView {
   observations: Observation[];
 }
 
+// A recommendation with the lesson behind it, as the Claude Code mod injects it.
+export interface Lesson {
+  id: string;
+  assetType: string;
+  proposedAction: string;
+  learning: string;
+  approval: string;
+  feedback: string | null;
+  sessionId: string;
+  title: string | null;
+  repository: string | null;
+  startedAt: string;
+}
+
 export interface JournalListItem {
   entryId: string;
   sessionId: string;
@@ -97,6 +111,10 @@ export interface Store {
   updateJournal(entryId: string, patch: Partial<Pick<JournalEntry, 'task' | 'successes' | 'friction' | 'improvements' | 'learning' | 'suggestedAction'>>): void;
   updateRecommendation(id: string, patch: Partial<Pick<Recommendation, 'approval' | 'feedback' | 'adoption' | 'subsequentResult'>>): Recommendation | null;
   listRecommendations(): Array<Recommendation & { sessionId: string; title: string | null; startedAt: string }>;
+  // Lessons for a repository: approved recommendations of its sessions plus
+  // personal guidelines from any repository. `includePending` adds the ones
+  // not reviewed yet (useful before the first approvals).
+  listLessons(opts: { repository: string | null; includePending?: boolean; limit?: number }): Lesson[];
   search(query: string, limit?: number): SearchHit[];
   getEventsByIds(sessionId: string, ids: string[]): Event[];
   nextJob(kind: string): Job | null;
@@ -223,6 +241,14 @@ export function openStore(dir = defaultDataDir()): Store {
          r.adoption, r.subsequent_result AS subsequentResult, r.feedback, s.id AS sessionId, s.title, s.started_at AS startedAt
        FROM recommendations r JOIN journal_entries j ON j.id = r.journal_entry_id JOIN sessions s ON s.id = j.session_id
        ORDER BY s.started_at DESC, r.rowid`,
+    ),
+    listLessons: db.prepare(
+      `SELECT r.id, r.asset_type AS assetType, r.proposed_action AS proposedAction, j.learning, r.approval, r.feedback,
+         s.id AS sessionId, s.title, s.repository, s.started_at AS startedAt
+       FROM recommendations r JOIN journal_entries j ON j.id = r.journal_entry_id JOIN sessions s ON s.id = j.session_id
+       WHERE r.approval != 'rejected' AND (r.approval = 'approved' OR @includePending = 1)
+         AND (s.repository = @repository OR r.asset_type = 'personal_guideline')
+       ORDER BY (r.approval = 'approved') DESC, s.started_at DESC LIMIT @limit`,
     ),
     getObservations: db.prepare(
       `SELECT id, session_id AS sessionId, category, description, evidence, suspected_root_cause AS suspectedRootCause, confidence
@@ -358,6 +384,8 @@ export function openStore(dir = defaultDataDir()): Store {
       return (stmts.getRecommendation.get(id) as Recommendation | undefined) ?? null;
     },
     listRecommendations: () => stmts.listRecommendations.all() as Array<Recommendation & { sessionId: string; title: string | null; startedAt: string }>,
+    listLessons: ({ repository, includePending = false, limit = 20 }) =>
+      stmts.listLessons.all({ repository, includePending: includePending ? 1 : 0, limit }) as Lesson[],
     search: (query, limit = 30) => {
       const like = `%${query}%`;
       const journal = (stmts.searchJournal.all(like, like, like, like, like, like, limit) as Omit<SearchHit, 'kind' | 'eventId'>[]).map(

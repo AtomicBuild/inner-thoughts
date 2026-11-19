@@ -8,6 +8,8 @@ import { loadConfig, saveConfig, type Config, type Store } from '@inner-thoughts
 import type { Approval, Feedback } from '@inner-thoughts/core';
 import { startWorker, type WorkerHandle } from './worker.js';
 import { weeklyReflection } from './reflect.js';
+import { buildOverview } from './overview.js';
+import { buildDashboard } from './dashboard.js';
 
 export interface ServerOptions {
   store: Store;
@@ -130,6 +132,20 @@ export function createApp(opts: ServerOptions): { app: Hono; worker: WorkerHandl
   app.get('/api/search', (c) => {
     const q = (c.req.query('q') ?? '').trim();
     return c.json(q.length < 2 ? [] : store.search(q));
+  });
+
+  // The Home of the web UI and the Claude Code pane share this.
+  app.get('/api/overview', (c) => {
+    const repository = c.req.query('repo') ?? '';
+    const scope = repository && c.req.query('scope') !== 'all' ? 'repo' : 'all';
+    const weeks = Math.min(26, Math.max(1, Number(c.req.query('weeks') ?? 8)));
+    return c.json(buildOverview(store, { repository, scope, weeks }));
+  });
+
+  app.get('/api/dashboard', (c) => {
+    const repository = c.req.query('repo') || null;
+    const weeks = Math.min(26, Math.max(4, Number(c.req.query('weeks') ?? 8)));
+    return c.json(buildDashboard(store, { repository, weeks }));
   });
 
   // Weekly pattern view (PRD P1 pattern recognition): observation counts by

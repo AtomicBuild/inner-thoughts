@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import { Sessions } from './Sessions';
 
 export function Settings() {
   const [cfg, setCfg] = useState<Awaited<ReturnType<typeof api.config>> | null>(null);
@@ -19,7 +20,7 @@ export function Settings() {
   if (!cfg && error) return <p className="error" role="alert">{error}</p>;
   if (!cfg) return <p className="muted">Loading…</p>;
   return (
-    <section>
+    <section className="narrow">
       {error && <p className="error" role="alert">{error}</p>}
       <p className="muted" role="status">{saving ? 'Saving…' : saved ? 'Settings saved.' : ''}</p>
       <div className="card">
@@ -41,6 +42,7 @@ export function Settings() {
         <input placeholder="/absolute/path/to/repo" value={path} onChange={(e) => setPath(e.target.value)} />
         <button onClick={() => { if (path) { save({ excludedRepositories: [...cfg.excludedRepositories, path] }); setPath(''); } }}>Add</button>
       </div>
+      <Sessions />
     </section>
   );
 }

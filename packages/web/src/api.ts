@@ -32,12 +32,25 @@ export interface AnalysisConfig {
   consent: { externalAnalysis: boolean }; excludedRepositories: string[];
 }
 export interface SearchHit { sessionId: string; title: string | null; startedAt: string; kind: 'event' | 'journal'; eventId: string | null; snippet: string }
-export interface Patterns {
-  weeks: Array<{ weekStart: string; sessions: number; categories: Array<{ category: string; rootCause: string | null; count: number; sessions: number }> }>;
-  adoption: { total: number; approved: number; rejected: number; completed: number; useful: number; incorrect: number };
-  allTime: Array<{ category: string; rootCause: string | null; count: number; sessions: number }>;
-  reflection: { weekStart: string; text: string };
-  previousReflection: { weekStart: string; text: string };
+
+export interface Overview {
+  repository: string; scope: 'repo' | 'all'; generatedAt: string; lessonsInPlay: number;
+  totals: { sessions: number; analyzed: number; approved: number; pending: number; rejected: number };
+  pending: Array<{ id: string; assetType: string; proposedAction: string; learning: string; sessionId: string; title: string | null; repository: string | null; startedAt: string }>;
+  week: { weekStart: string; sessions: number; previousSessions: number; top: Array<{ category: string; count: number; previous: number; rootCause: string }>; text: string };
+  weeks: Array<{ weekStart: string; sessions: number; friction: number }>;
+  recent: Array<{ sessionId: string; title: string | null; repository: string | null; startedAt: string; task: string; learning: string; pending: number }>;
+  repositories: string[];
+}
+
+export interface DashboardWeek { weekStart: string; sessions: number; corrections: number; toolErrors: number; friction: number; byCause: { developer: number; agent: number; environment: number }; lessonsApplied: number }
+export interface Dashboard {
+  repository: string | null; generatedAt: string; weeks: DashboardWeek[];
+  kpis: { sessions: number; analyzed: number; lessonsInPlay: number; lessonsApplied: number; correctionsPerSession: { current: number | null; previous: number | null }; frictionPerSession: { current: number | null; previous: number | null } };
+  funnel: { proposed: number; approved: number; rejected: number; done: number; useful: number; incorrect: number };
+  compare: { votes: number; lessons: number; baseline: number; same: number };
+  topFriction: Array<{ category: string; count: number; previous: number; rootCause: string | null }>;
+  repositories: string[];
 }
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
@@ -54,7 +67,11 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   status: () => req<Status>('/api/status'),
   sessions: () => req<SessionSummary[]>('/api/sessions'),
-  journal: () => req<Array<{ entryId: string; sessionId: string; title: string | null; repository: string | null; startedAt: string; task: string; learning: string }>>('/api/journal'),
+  // Lesson per session and open recommendations, joined client-side on the sessions page.
+  journal: () => req<Array<{ sessionId: string; task: string; learning: string }>>('/api/journal'),
+  recommendations: () => req<Array<{ id: string; sessionId: string; approval: string }>>('/api/recommendations'),
+  dashboard: (repo: string) => req<Dashboard>(`/api/dashboard${repo ? `?repo=${encodeURIComponent(repo)}` : ''}`),
+  overview: (repo: string) => req<Overview>(`/api/overview?${repo ? `repo=${encodeURIComponent(repo)}` : 'scope=all'}`),
   session: (id: string) => req<SessionDetail>(`/api/sessions/${id}`),
   events: (id: string, ids?: string[]) => req<Event[]>(`/api/sessions/${id}/events${ids ? `?ids=${ids.join(',')}` : ''}`),
   analyze: (id: string) => req<{ queued: boolean }>(`/api/sessions/${id}/analyze`, { method: 'POST' }),
@@ -62,10 +79,8 @@ export const api = {
   updateJournal: (entryId: string, patch: Partial<JournalEntry>) => req<{ ok: true }>(`/api/journal/${entryId}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   updateRecommendation: (id: string, patch: { approval?: string; feedback?: string | null }) =>
     req<Recommendation>(`/api/recommendations/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
-  recommendations: () => req<Array<Recommendation & { sessionId: string; title: string | null; startedAt: string }>>('/api/recommendations'),
   asset: (id: string) => req<{ filename: string; text: string }>(`/api/recommendations/${id}/asset`),
   search: (q: string) => req<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),
-  patterns: (weeks = 8) => req<Patterns>(`/api/patterns?weeks=${weeks}`),
   config: () => req<AnalysisConfig>('/api/config'),
   setConfig: (patch: { consent?: boolean; excludedRepositories?: string[] }) =>
     req<AnalysisConfig>('/api/config', { method: 'PATCH', body: JSON.stringify(patch) }),

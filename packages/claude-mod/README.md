@@ -1,0 +1,74 @@
+# Inner Thoughts for Claude Code (mod)
+
+A Claude Code plugin of function hooks. It brings the journal into the chat,
+so the developer never has to open the Inner Thoughts UI to benefit from it.
+
+What it does:
+
+- **Lessons in every turn.** On session start it runs
+  `inner-thoughts lessons --repo <cwd> --json` and appends the approved
+  recommendations (plus personal guidelines) as the last section of the
+  system prompt. The model is asked to say, in one line, when a lesson changed
+  what it did ("Applying an Inner Thoughts lesson from session 1b4ebdf5: …").
+- **A band above the prompt** that says how many lessons from how many past
+  sessions are in play, with the list one click away. Costs no tokens.
+- **`/inner-compare <prompt>`** answers the prompt twice with the same model
+  and the same base system prompt: A without the lessons, B with them. Both
+  answers open side by side in a pane with a vote. A vote for B marks those
+  recommendations `useful` in the journal; every vote is appended to
+  `~/.inner-thoughts/compare-votes.jsonl`. After the vote the pane offers to
+  hand the picked answer to the agent: **Run this plan** submits it as the next
+  prompt (with a note that it was drafted without looking at the code), **Put
+  in prompt box** lets you edit it first. A vote for "about the same" uses B.
+  Two tool-less completions, so a few cents per comparison.
+- **`/inner`** opens the journal as a pane, so the day-to-day never needs the
+  web UI. It is a triage view, not a report: one recommendation at a time with
+  **Approve** (`a`), **Reject** (`r`), **Later** (`l`, back of the queue) and
+  **Why?** (`w`, the reason behind it); approving reloads the lessons, so the
+  band and the next turn already use it. Below it, the week in three lines
+  (sessions with trend, top friction, a sparkline of friction per week) and
+  the latest sessions one line each, with **Open** for the full conversation
+  in the browser (needs `inner-thoughts open` running). A scope toggle shows
+  this repository or all of them. The band says how many are waiting, with a
+  **Review** button. Data comes from `inner-thoughts overview --json`;
+  verdicts go through `inner-thoughts review <id> approve|reject`.
+- **`/inner-lessons`** reloads the lessons, answers with a short summary
+  (how many, from how many sessions, how many per kind) and opens the
+  **Inner Thoughts · lessons** pane: one card per lesson, grouped by kind, so a
+  long list scrolls instead of flooding the transcript. Each approved card has
+  **Copy rule**, which puts the snippet for CLAUDE.md, a skill or a checklist
+  on the clipboard (`inner-thoughts asset <id>`), and **Done**, which records
+  that it was put in place (`inner-thoughts feedback <id> completed`).
+
+Nothing is written into the repository. The band, the panes and the injection
+cost no extra tokens; the only extra cost is an explicit `/inner-compare`.
+
+## Install
+
+From a session in any project:
+
+```bash
+claude --plugin-dir /path/to/inner-thoughts/packages/claude-mod
+```
+
+or set `CLAUDE_CODE_PLUGIN_DIRS` to that folder in `~/.claude/settings.json`
+(`env` block) for the desktop app. The `inner-thoughts` CLI must be on PATH;
+inside this repository the mod runs it from source with `tsx`.
+
+Options (`/config` → the plugin's rows, or `pluginConfigs["inner-thoughts"]`):
+
+| Option | Default | Meaning |
+|---|---|---|
+| `command` | `inner-thoughts` | Command that runs the CLI |
+| `includePending` | `false` | Also inject recommendations not reviewed yet |
+| `model` | `sonnet` | Model alias for `/inner-compare` |
+
+## Develop
+
+```bash
+claude plugin validate packages/claude-mod
+claude plugin test packages/claude-mod
+```
+
+Use the same Claude Code build the session runs (the desktop app bundles its
+own under `~/Library/Application Support/Claude/claude-code/<version>/`).

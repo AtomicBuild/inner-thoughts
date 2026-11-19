@@ -35,7 +35,8 @@ da máquina dá segfault com o `better-sqlite3`).
 - [ ] Aprovar uma recomendação → aparece o asset (guideline / rule / skill /
       checklist) para copiar. Confira que nada foi escrito no repo broker.
 - [ ] Busca (`/search`) por "migration" ou "PII" encontra eventos.
-- [ ] Página Patterns: tabela por categoria, reflexão desta semana e da anterior.
+- [ ] Review: KPIs com tendência, fricção por semana por causa raiz, correções por sessão, votos do compare; triagem no topo quando houver pendentes.
+- [ ] Settings: lista de sessões capturadas, por mês, com filtro de repositório.
 - [ ] Settings: desligar/ligar consentimento; excluir um repositório.
 - [ ] Apagar uma sessão pequena (ex. `0b4408a3`) e ver que some da lista.
 

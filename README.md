@@ -129,10 +129,23 @@ To build the npm package: `pnpm --filter inner-thoughts bundle && cd packages/cl
 Prompts are versioned in `packages/analysis/src/prompts/`; every run is
 recorded in `analyzer_runs` with model, token usage, and cost when reported.
 
+## In the chat (Claude Code mod)
+
+`packages/claude-mod` is a Claude Code plugin that applies the approved
+lessons to every turn of a session in that repository, shows a band above the
+prompt saying which ones are in play, and adds `/inner-compare <prompt>`: the
+same prompt answered with and without the lessons, side by side, with a vote
+that feeds back into the journal. See `packages/claude-mod/README.md`.
+
+```bash
+claude --plugin-dir /path/to/inner-thoughts/packages/claude-mod
+```
+
 ## Known limits (MVP)
 
 - Claude Code and local Codex rollouts are supported. The Cursor adapter is planned.
 - No daemon: import runs when you run `ingest` or `open`; Claude Code also has a
   `SessionEnd` hook. Codex does not yet have automatic import hooks.
 - Model-generated analysis uses your existing CLI account and its usage limits.
-- GitHub outcomes, team sync and context injection are out of scope.
+- GitHub outcomes and team sync are out of scope. Context injection exists
+  only through the Claude Code mod (`packages/claude-mod`).

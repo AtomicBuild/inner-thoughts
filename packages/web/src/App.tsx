@@ -1,10 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api, type Status } from './api';
-import { Sessions } from './pages/Sessions';
+import { Home } from './pages/Home';
+import { Search } from './pages/Search';
 import { SessionPage } from './pages/Session';
-import { Journal } from './pages/Journal';
-import { Recommendations } from './pages/Recommendations';
-import { Patterns } from './pages/Patterns';
 import { Settings } from './pages/Settings';
 
 function useHash(): string {
@@ -20,6 +18,7 @@ function useHash(): string {
 export function App() {
   const hash = useHash();
   const [status, setStatus] = useState<Status | null>(null);
+  const [q, setQ] = useState('');
   useEffect(() => {
     const load = () => api.status().then(setStatus).catch(() => setStatus(null));
     load();
@@ -30,12 +29,10 @@ export function App() {
   const route = hash.replace(/^#\/?/, '');
   const [page, arg] = route.split('/');
   let body;
-  if (page === 'session' && arg) body = <SessionPage id={arg} />;
-  else if (page === 'journal') body = <Journal />;
-  else if (page === 'recommendations') body = <Recommendations />;
-  else if (page === 'patterns') body = <Patterns />;
+  if (q.trim().length >= 2) body = <Search q={q.trim()} />;
+  else if (page === 'session' && arg) body = <SessionPage id={arg} />;
   else if (page === 'settings') body = <Settings />;
-  else body = <Sessions />;
+  else body = <Home />;
 
   const nav = (href: string, label: string) => (
     <a href={href} className={hash === href || (href !== '#/' && hash.startsWith(href)) ? 'active' : ''}>
@@ -47,12 +44,10 @@ export function App() {
       <header>
         <a href="#/" className="brand">Inner Thoughts</a>
         <nav>
-          {nav('#/', 'Sessions')}
-          {nav('#/journal', 'Journal')}
-          {nav('#/recommendations', 'Recommendations')}
-          {nav('#/patterns', 'Patterns')}
+          {nav('#/', 'Review')}
           {nav('#/settings', 'Settings')}
         </nav>
+        <input className="search" placeholder="Search sessions and lessons…" value={q} onChange={(e) => setQ(e.target.value)} />
         <span className="status">
           {status
             ? status.analyzing

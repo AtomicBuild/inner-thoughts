@@ -2,7 +2,7 @@
 import { Command, Option } from 'commander';
 import * as path from 'node:path';
 import { openStore, defaultDataDir, loadConfig, saveConfig, configPath } from '@inner-thoughts/store';
-import { analyzeSession, createRunner, renderJournal } from '@inner-thoughts/analysis';
+import { analyzeSession, createRunner, renderAsset, renderJournal } from '@inner-thoughts/analysis';
 import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
 import { startServer } from '@inner-thoughts/server';
@@ -11,7 +11,7 @@ import * as fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { ingest } from './ingest.js';
 import { claudeSettingsPath, hookEntry, installHook, isHookInstalled, uninstallHook } from './hooks.js';
-import { weeklyReflection } from '@inner-thoughts/server';
+import { buildOverview, weeklyReflection } from '@inner-thoughts/server';
 
 // Dev: packages/cli/src → packages/web/dist. Packed: dist/ → web/ next to it.
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -334,6 +334,198 @@ program
     }
     saveConfig(cfg);
     console.log(JSON.stringify(cfg, null, 2));
+  });
+
+// Read by the Claude Code mod (packages/claude-mod) on every session start:
+// the lessons to inject for the repository the session runs in.
+program
+  .command('lessons')
+  .description('Print the lessons (approved recommendations) for a repository')
+  .option('--repo <path>', 'repository path (default: current directory)')
+  .option('--include-pending', 'also include recommendations not reviewed yet')
+  .option('--limit <n>', 'maximum number of lessons', '20')
+  .option('--json', 'machine-readable output')
+  .action((opts: { repo?: string; includePending?: boolean; limit: string; json?: boolean }) => {
+    const store = openStore();
+    try {
+      const repository = path.resolve(opts.repo ?? process.cwd());
+      const lessons = store.listLessons({ repository, includePending: Boolean(opts.includePending), limit: Number(opts.limit) || 20 });
+      if (opts.json) {
+        console.log(JSON.stringify({ repository, lessons }));
+        return;
+      }
+      if (lessons.length === 0) {
+        console.log(`No lessons for ${repository}. Approve recommendations in the journal UI (inner-thoughts open)${opts.includePending ? '' : ' or pass --include-pending'}.`);
+        return;
+      }
+      for (const l of lessons) {
+        console.log(`[${l.assetType}] ${l.approval === 'approved' ? '' : '(pending) '}${l.proposedAction}\n    lesson: ${l.learning}\n    from session ${l.sessionId.slice(0, 8)} · ${l.startedAt.slice(0, 10)}${l.title ? ` · ${l.title}` : ''}\n`);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+// Read by the Claude Code mod for the /inner pane: what the developer should
+// look at now (recommendations to review), how the week is going, and the
+// latest journal entries. `--scope all` ignores the repository filter.
+program
+  .command('overview')
+  .description('Print an overview of the journal: recommendations to review, the week, recent sessions')
+  .option('--repo <path>', 'repository path (default: current directory)')
+  .option('--scope <repo|all>', 'only this repository, or every repository', 'repo')
+  .option('--weeks <n>', 'how many weeks of friction counts', '8')
+  .option('--json', 'machine-readable output')
+  .action((opts: { repo?: string; scope: string; weeks: string; json?: boolean }) => {
+    const store = openStore();
+    try {
+      const repository = path.resolve(opts.repo ?? process.cwd());
+      const all = opts.scope === 'all';
+      const overview = buildOverview(store, { repository, scope: all ? 'all' : 'repo', weeks: Number(opts.weeks) || 8 });
+      const { pending } = overview;
+      if (opts.json) {
+        console.log(JSON.stringify(overview));
+        return;
+      }
+      console.log(`${all ? 'All repositories' : repository}: ${overview.totals.sessions} sessions, ${overview.lessonsInPlay} lessons in play, ${pending.length} recommendation(s) to review.\n`);
+      for (const r of pending) console.log(`  [${r.assetType}] ${r.proposedAction}\n      from ${r.title ?? r.sessionId.slice(0, 8)} · ${r.startedAt.slice(0, 10)} · review with: inner-thoughts review ${r.id.slice(0, 8)} approve|reject`);
+      console.log(`\n${overview.week.text}`);
+    } finally {
+      store.close();
+    }
+  });
+
+// The developer's verdict on a recommendation, from the /inner pane or the shell.
+program
+  .command('review')
+  .description('Approve or reject a recommendation: review <id or prefix> approve|reject|pending')
+  .argument('<id>', 'recommendation id (or unique prefix)')
+  .argument('<verdict>', 'approve | reject | pending')
+  .option('--json', 'machine-readable output')
+  .action((prefix: string, verdict: string, opts: { json?: boolean }) => {
+    const approval = verdict === 'approve' ? 'approved' : verdict === 'reject' ? 'rejected' : verdict === 'pending' ? 'pending' : null;
+    if (!approval) {
+      console.error('review: verdict must be approve | reject | pending');
+      process.exitCode = 1;
+      return;
+    }
+    const store = openStore();
+    try {
+      const matches = store.listRecommendations().filter((r) => r.id.startsWith(prefix));
+      if (matches.length !== 1) {
+        console.error(matches.length === 0 ? `review: no recommendation ${prefix}` : `review: ${prefix} matches ${matches.length} recommendations`);
+        process.exitCode = 1;
+        return;
+      }
+      const rec = store.updateRecommendation(matches[0].id, { approval });
+      if (opts.json) console.log(JSON.stringify({ id: rec?.id, approval: rec?.approval }));
+      else console.log(`${approval}: ${rec?.proposedAction}`);
+    } finally {
+      store.close();
+    }
+  });
+
+// The text an approved recommendation turns into (a CLAUDE.md rule, a skill,
+// a checklist...). The /inner-lessons pane copies it to the clipboard.
+program
+  .command('asset')
+  .description('Print the file snippet an approved recommendation turns into')
+  .argument('<id>', 'recommendation id (or unique prefix)')
+  .option('--json', 'machine-readable output')
+  .action((prefix: string, opts: { json?: boolean }) => {
+    const store = openStore();
+    try {
+      const matches = store.listRecommendations().filter((r) => r.id.startsWith(prefix));
+      if (matches.length !== 1) {
+        console.error(matches.length === 0 ? `asset: no recommendation ${prefix}` : `asset: ${prefix} matches ${matches.length} recommendations`);
+        process.exitCode = 1;
+        return;
+      }
+      const rec = matches[0];
+      const journal = store.getJournal(rec.sessionId);
+      const session = store.getSession(rec.sessionId);
+      if (!journal || !session) {
+        console.error('asset: the recommendation has no journal entry');
+        process.exitCode = 1;
+        return;
+      }
+      const asset = renderAsset(rec, journal.entry, session);
+      if (opts.json) console.log(JSON.stringify({ id: rec.id, ...asset }));
+      else console.log(`# ${asset.filename}\n\n${asset.text}`);
+    } finally {
+      store.close();
+    }
+  });
+
+// What came of a recommendation after it was approved.
+program
+  .command('feedback')
+  .description('Record what came of a recommendation: feedback <id or prefix> useful|incorrect|completed|none')
+  .argument('<id>', 'recommendation id (or unique prefix)')
+  .argument('<value>', 'useful | incorrect | completed | none')
+  .option('--json', 'machine-readable output')
+  .action((prefix: string, value: string, opts: { json?: boolean }) => {
+    if (!['useful', 'incorrect', 'completed', 'none'].includes(value)) {
+      console.error('feedback: value must be useful | incorrect | completed | none');
+      process.exitCode = 1;
+      return;
+    }
+    const store = openStore();
+    try {
+      const matches = store.listRecommendations().filter((r) => r.id.startsWith(prefix));
+      if (matches.length !== 1) {
+        console.error(matches.length === 0 ? `feedback: no recommendation ${prefix}` : `feedback: ${prefix} matches ${matches.length} recommendations`);
+        process.exitCode = 1;
+        return;
+      }
+      const rec = store.updateRecommendation(matches[0].id, { feedback: value === 'none' ? null : (value as 'useful' | 'incorrect' | 'completed') });
+      if (opts.json) console.log(JSON.stringify({ id: rec?.id, feedback: rec?.feedback }));
+      else console.log(`${value}: ${rec?.proposedAction}`);
+    } finally {
+      store.close();
+    }
+  });
+
+// Records the developer's verdict on a /inner-compare run (stdin JSON). A vote
+// for the answer that used the lessons marks those recommendations useful.
+program
+  .command('compare-vote', { hidden: true })
+  .description('Record which answer of a comparison the developer preferred (JSON on stdin)')
+  .action(async () => {
+    const chunks: Buffer[] = [];
+    for await (const c of process.stdin) chunks.push(c as Buffer);
+    const vote = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as {
+      winner?: 'baseline' | 'lessons' | 'same';
+      lessonIds?: string[];
+      prompt?: string;
+      repository?: string;
+      model?: string;
+      usage?: unknown;
+    };
+    if (!vote.winner || !['baseline', 'lessons', 'same'].includes(vote.winner)) {
+      console.error('compare-vote: winner must be baseline | lessons | same');
+      process.exitCode = 1;
+      return;
+    }
+    const dir = defaultDataDir();
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(path.join(dir, 'compare-votes.jsonl'), JSON.stringify({ ...vote, at: new Date().toISOString() }) + '\n');
+    let marked = 0;
+    if (vote.winner === 'lessons' && vote.lessonIds?.length) {
+      const store = openStore();
+      try {
+        const current = new Map(store.listRecommendations().map((r) => [r.id, r.feedback]));
+        for (const id of vote.lessonIds) {
+          if (current.has(id) && current.get(id) === null) {
+            store.updateRecommendation(id, { feedback: 'useful' });
+            marked++;
+          }
+        }
+      } finally {
+        store.close();
+      }
+    }
+    console.log(JSON.stringify({ recorded: true, marked }));
   });
 
 program.parse();

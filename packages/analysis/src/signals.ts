@@ -31,6 +31,11 @@ const TEST_FAILURE = /\b(\d+ failed|FAILED|FAIL\b|Tests? failed|Error:|Assertion
 const REJECTED = /doesn't want to proceed|user rejected|was rejected|declined/i;
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'StrReplace', 'apply_patch']);
 
+// A developer message that reads as a correction of the agent. Shared with the dashboard.
+export function isCorrection(text: string): boolean {
+  return CORRECTION.test(text) || CORRECTION_ANYWHERE.test(text);
+}
+
 function normalizeError(s: string): string {
   return s.replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 200);
 }
@@ -74,7 +79,7 @@ export function computeSignals(events: Event[]): Signals {
     }
   }
 
-  const userCorrections = userMsgs.filter((m) => CORRECTION.test(m.content) || CORRECTION_ANYWHERE.test(m.content)).length;
+  const userCorrections = userMsgs.filter((m) => isCorrection(m.content)).length;
   const usedPlanMode = toolCalls.some((c) => c.toolName === 'EnterPlanMode' || c.toolName === 'ExitPlanMode' || c.toolName === 'CreatePlan');
   const subagents = new Set(events.filter((e) => e.agentId).map((e) => e.agentId)).size;
   const first = events[0]?.timestamp;
