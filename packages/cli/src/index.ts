@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import * as path from 'node:path';
 import { openStore, defaultDataDir, loadConfig, saveConfig, configPath } from '@inner-thoughts/store';
 import { analyzeSession, createRunner, renderJournal } from '@inner-thoughts/analysis';
@@ -24,19 +24,23 @@ const program = new Command()
 
 program
   .command('ingest')
-  .description('Import new or changed Claude Code sessions into the local store')
+  .description('Import new or changed Claude Code and Codex sessions into the local store')
+  .addOption(new Option('--agent <agent>', 'session source (default: both; --base-dir selects Claude)').choices(['claude-code', 'codex', 'all']))
   .option('--session <id>', 'only this session id')
   .option('--base-dir <dir>', 'Claude projects directory (default: ~/.claude/projects)')
+  .option('--codex-home <dir>', 'Codex home containing sessions/ and archived_sessions/ (default: CODEX_HOME or ~/.codex)')
   .option('--exclude <path...>', 'repository paths to skip')
   .option('-q, --quiet', 'no per-session output')
   .option('--no-analyze', 'do not queue recent sessions for analysis')
-  .action((opts: { session?: string; baseDir?: string; exclude?: string[]; quiet?: boolean; analyze: boolean }) => {
+  .action((opts: { agent?: 'claude-code' | 'codex' | 'all'; session?: string; baseDir?: string; codexHome?: string; exclude?: string[]; quiet?: boolean; analyze: boolean }) => {
     const store = openStore();
     const cfg = loadConfig();
     try {
       const r = ingest(store, {
+        agent: opts.agent,
         sessionId: opts.session,
         baseDir: opts.baseDir,
+        codexHome: opts.codexHome,
         excludedRepositories: [...cfg.excludedRepositories, ...(opts.exclude ?? [])],
         autoAnalyzeDays: opts.analyze ? cfg.autoAnalyzeDays : undefined,
         log: opts.quiet ? undefined : (m) => console.log(m),
@@ -106,9 +110,9 @@ program
         return;
       }
       const useLlm = cfg.consent.externalAnalysis && !opts.signalsOnly;
-      const runner = useLlm ? createRunner({ runner: cfg.runner, logDir: path.join(defaultDataDir(), 'outbound') }) : null;
+      const runner = useLlm ? createRunner({ agent: match[0].agent, logDir: path.join(defaultDataDir(), 'outbound') }) : null;
       if (!useLlm) console.error('external analysis is off (run `inner-thoughts config consent on`); computing signals only');
-      const result = await analyzeSession(store, id, { runner, models: cfg.models, log: (m) => console.error(`· ${m}`) });
+      const result = await analyzeSession(store, id, { runner, log: (m) => console.error(`· ${m}`) });
       console.log(renderJournal(result, store.getEvents(id)));
     } finally {
       store.close();
@@ -120,11 +124,14 @@ program
   .description('Import new sessions, start the local journal server and open it in the browser')
   .option('-p, --port <port>', 'port', '4747')
   .option('--no-browser', 'do not open the browser')
-  .action((opts: { port: string; browser: boolean }) => {
+  .option('--no-ingest', 'start the UI without importing sessions or queuing new analyses')
+  .action((opts: { port: string; browser: boolean; ingest: boolean }) => {
     const store = openStore();
     const cfg = loadConfig();
-    const r = ingest(store, { excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: cfg.autoAnalyzeDays });
-    console.log(`ingest: ${r.ingested} new/changed, ${r.skipped} unchanged, ${r.queued} queued for analysis`);
+    if (opts.ingest) {
+      const r = ingest(store, { excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: cfg.autoAnalyzeDays });
+      console.log(`ingest: ${r.ingested} new/changed, ${r.skipped} unchanged, ${r.queued} queued for analysis`);
+    }
     const { url } = startServer({ store, webDist: WEB_DIST, port: Number(opts.port), log: (m) => console.log(`· ${m}`) });
     console.log(`Inner Thoughts at ${url}  (Ctrl+C to stop)`);
     if (!cfg.consent.externalAnalysis) console.log('analysis is off: enable it in Settings or with `inner-thoughts config consent on`');
@@ -164,7 +171,7 @@ program
 
     if (opts.consent === 'on' || opts.consent === 'off') cfg.consent.externalAnalysis = opts.consent === 'on';
     else if (!opts.yes) {
-      console.log(`\nJournal entries need a model. With consent, redacted session digests are sent through ${cfg.runner === 'claude-cli' ? 'your Claude Code login (claude -p)' : 'the Anthropic API'}. Everything sent is logged in ${path.join(dir, 'outbound')}.`);
+      console.log(`\nJournal entries need a model. With consent, redacted session digests are sent through the session provider’s CLI login and configured model. Everything sent is logged in ${path.join(dir, 'outbound')}.`);
       cfg.consent.externalAnalysis = await ask('Enable analysis?', cfg.consent.externalAnalysis);
     }
     saveConfig(cfg);
@@ -194,7 +201,7 @@ program
     try {
       const store = openStore();
       const cfg = loadConfig();
-      const r = ingest(store, { sessionId: payload.session_id, excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: 365 });
+      const r = ingest(store, { agent: 'claude-code', sessionId: payload.session_id, excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: 365 });
       store.close();
       log(`session-end ${payload.session_id}: ingested ${r.ingested}, queued ${r.queued}`);
       if (r.queued && cfg.consent.externalAnalysis) {
@@ -218,7 +225,6 @@ program
       store.close();
       return;
     }
-    const runner = createRunner({ runner: cfg.runner, logDir: path.join(defaultDataDir(), 'outbound') });
     let job;
     while ((job = store.nextJob('analyze'))) {
       const sessionId = String(job.payload.sessionId);
@@ -228,8 +234,9 @@ program
         continue;
       }
       try {
-        const r = await analyzeSession(store, sessionId, { runner, models: cfg.models });
-        console.log(`${new Date().toISOString()} analyzed ${sessionId.slice(0, 8)} ${session.title ?? ''}: ${r.observations.length} observations, $${r.costUsd.toFixed(3)}`);
+        const runner = createRunner({ agent: session.agent, logDir: path.join(defaultDataDir(), 'outbound') });
+        const r = await analyzeSession(store, sessionId, { runner });
+        console.log(`${new Date().toISOString()} analyzed ${sessionId.slice(0, 8)} ${session.title ?? ''}: ${r.observations.length} observations, ${r.costUsd === null ? 'cost not reported by provider' : `$${r.costUsd.toFixed(3)}`}`);
         store.finishJob(job.id);
       } catch (e) {
         console.log(`${new Date().toISOString()} failed ${sessionId.slice(0, 8)}: ${(e as Error).message}`);
@@ -276,37 +283,39 @@ program
       process.exitCode = 1;
       return;
     }
-    const runner = createRunner({ runner: cfg.runner, logDir: path.join(defaultDataDir(), 'outbound') });
-    const rows = store.db.prepare(`SELECT id, title FROM sessions WHERE title IS NOT NULL ORDER BY started_at`).all() as Array<{ id: string; title: string }>;
+    const rows = store.db.prepare(`SELECT id, title, agent FROM sessions WHERE title IS NOT NULL ORDER BY started_at`).all() as Array<{ id: string; title: string; agent: string }>;
     const update = store.db.prepare(`UPDATE sessions SET title = ? WHERE id = ?`);
     let changed = 0;
-    let cost = 0;
-    for (let i = 0; i < rows.length; i += 50) {
-      const batch = rows.slice(i, i + 50);
-      const res = await runner.complete({
-        system: 'You translate short titles of coding sessions into plain English. Keep file names, commands, product and repository names exactly as they are. Respond with JSON matching the schema.',
-        user: `Return "titles": one object per input, in the same order, with "id" and "title". For titles already in English, return the title unchanged.\n\n${JSON.stringify(batch)}`,
-        schema: { type: 'object', required: ['titles'], properties: { titles: { type: 'array', items: { type: 'object', required: ['id', 'title'], properties: { id: { type: 'string' }, title: { type: 'string' } } } } } },
-        model: cfg.models.small,
-      });
-      cost += res.costUsd ?? 0;
-      const out = (res.json as { titles: Array<{ id: string; title: string }> }).titles ?? [];
-      const byId = new Map(batch.map((r) => [r.id, r.title]));
-      for (const t of out) {
-        const before = byId.get(t.id);
-        if (before === undefined || !t.title.trim() || t.title === before) continue;
-        console.log(`${t.id.slice(0, 8)}  ${before}  →  ${t.title}`);
-        if (!opts.dryRun) update.run(t.title, t.id);
-        changed++;
+    let cost: number | null = 0;
+    for (const agent of new Set(rows.map((row) => row.agent))) {
+      const runner = createRunner({ agent, logDir: path.join(defaultDataDir(), 'outbound') });
+      const providerRows = rows.filter((row) => row.agent === agent);
+      for (let i = 0; i < providerRows.length; i += 50) {
+        const batch = providerRows.slice(i, i + 50);
+        const res = await runner.complete({
+          system: 'You translate short titles of coding sessions into plain English. Keep file names, commands, product and repository names exactly as they are. Respond with JSON matching the schema.',
+          user: `Return "titles": one object per input, in the same order, with "id" and "title". For titles already in English, return the title unchanged.\n\n${JSON.stringify(batch)}`,
+          schema: { type: 'object', required: ['titles'], properties: { titles: { type: 'array', items: { type: 'object', required: ['id', 'title'], properties: { id: { type: 'string' }, title: { type: 'string' } } } } } },
+        });
+        cost = cost === null || res.costUsd === null ? null : cost + res.costUsd;
+        const out = (res.json as { titles: Array<{ id: string; title: string }> }).titles ?? [];
+        const byId = new Map(batch.map((r) => [r.id, r.title]));
+        for (const t of out) {
+          const before = byId.get(t.id);
+          if (before === undefined || !t.title.trim() || t.title === before) continue;
+          console.log(`${t.id.slice(0, 8)}  ${before}  →  ${t.title}`);
+          if (!opts.dryRun) update.run(t.title, t.id);
+          changed++;
+        }
       }
     }
-    console.log(`${changed} titles ${opts.dryRun ? 'would change' : 'changed'} ($${cost.toFixed(3)})`);
+    console.log(`${changed} titles ${opts.dryRun ? 'would change' : 'changed'} (${cost === null ? 'cost not reported by provider' : `$${cost.toFixed(3)}`})`);
     store.close();
   });
 
 program
   .command('config')
-  .description('Show or change settings (consent on|off, runner claude-cli|anthropic-api, exclude <path>)')
+  .description('Show or change settings (consent on|off, exclude <path>)')
   .argument('[key]')
   .argument('[value]')
   .action((key?: string, value?: string) => {
@@ -316,13 +325,10 @@ program
       return;
     }
     if (key === 'consent' && (value === 'on' || value === 'off')) cfg.consent.externalAnalysis = value === 'on';
-    else if (key === 'runner' && (value === 'claude-cli' || value === 'anthropic-api')) cfg.runner = value;
     else if (key === 'exclude' && value) cfg.excludedRepositories = [...new Set([...cfg.excludedRepositories, value])];
     else if (key === 'unexclude' && value) cfg.excludedRepositories = cfg.excludedRepositories.filter((p) => p !== value);
-    else if (key === 'model-small' && value) cfg.models.small = value;
-    else if (key === 'model-strong' && value) cfg.models.strong = value;
     else {
-      console.error('usage: config [consent on|off | runner claude-cli|anthropic-api | exclude <path> | unexclude <path> | model-small <m> | model-strong <m>]');
+      console.error('usage: config [consent on|off | exclude <path> | unexclude <path>]');
       process.exitCode = 1;
       return;
     }

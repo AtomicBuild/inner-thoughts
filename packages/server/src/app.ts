@@ -3,8 +3,8 @@ import * as path from 'node:path';
 import { Hono } from 'hono';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { computeSignals, renderAsset } from '@inner-thoughts/analysis';
-import { loadConfig, saveConfig, type Store } from '@inner-thoughts/store';
+import { computeSignals, renderAsset, createRunner } from '@inner-thoughts/analysis';
+import { loadConfig, saveConfig, type Config, type Store } from '@inner-thoughts/store';
 import type { Approval, Feedback } from '@inner-thoughts/core';
 import { startWorker, type WorkerHandle } from './worker.js';
 import { weeklyReflection } from './reflect.js';
@@ -20,6 +20,12 @@ export interface ServerOptions {
 const APPROVALS = new Set(['pending', 'approved', 'rejected']);
 const FEEDBACKS = new Set(['useful', 'incorrect', 'completed']);
 
+function publicConfig(cfg: Config) {
+  return {
+    consent: cfg.consent, excludedRepositories: cfg.excludedRepositories,
+  };
+}
+
 export function createApp(opts: ServerOptions): { app: Hono; worker: WorkerHandle | null } {
   const { store } = opts;
   const log = opts.log ?? (() => {});
@@ -28,18 +34,27 @@ export function createApp(opts: ServerOptions): { app: Hono; worker: WorkerHandl
 
   app.get('/api/status', (c) => {
     const cfg = loadConfig();
-    return c.json({ sessions: store.listSessions().length, jobs: store.countJobs('analyze'), analyzing: worker?.current() ?? null, consent: cfg.consent.externalAnalysis, runner: cfg.runner });
+    return c.json({ sessions: store.listSessions().length, jobs: store.countJobs('analyze'), analyzing: worker?.current() ?? null, consent: cfg.consent.externalAnalysis, runner: 'automatic' });
   });
 
-  app.get('/api/config', (c) => c.json(loadConfig()));
+  app.get('/api/config', (c) => c.json(publicConfig(loadConfig())));
   app.patch('/api/config', async (c) => {
-    const body = (await c.req.json()) as { consent?: boolean; excludedRepositories?: string[]; models?: { small?: string; strong?: string } };
+    let body: Record<string, unknown>;
+    try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON settings.' }, 400); }
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some((key) => !['consent', 'excludedRepositories'].includes(key))) {
+      return c.json({ error: 'Unsupported settings. Analysis uses the session provider’s CLI login and configured model.' }, 400);
+    }
     const cfg = loadConfig();
-    if (typeof body.consent === 'boolean') cfg.consent.externalAnalysis = body.consent;
-    if (Array.isArray(body.excludedRepositories)) cfg.excludedRepositories = body.excludedRepositories;
-    if (body.models) cfg.models = { ...cfg.models, ...body.models };
+    if (body.consent !== undefined) {
+      if (typeof body.consent !== 'boolean') return c.json({ error: 'Consent must be true or false.' }, 400);
+      cfg.consent.externalAnalysis = body.consent;
+    }
+    if (body.excludedRepositories !== undefined) {
+      if (!Array.isArray(body.excludedRepositories) || !body.excludedRepositories.every((p) => typeof p === 'string')) return c.json({ error: 'Excluded repositories must be a list of paths.' }, 400);
+      cfg.excludedRepositories = body.excludedRepositories;
+    }
     saveConfig(cfg);
-    return c.json(cfg);
+    return c.json(publicConfig(cfg));
   });
 
   app.get('/api/sessions', (c) => c.json(store.listSessions()));
@@ -48,7 +63,7 @@ export function createApp(opts: ServerOptions): { app: Hono; worker: WorkerHandl
     const session = store.getSession(c.req.param('id'));
     if (!session) return c.json({ error: 'not found' }, 404);
     const events = store.getEvents(session.id);
-    return c.json({ session, signals: computeSignals(events), journal: store.getJournal(session.id) });
+    return c.json({ session, signals: computeSignals(events), journal: store.getJournal(session.id), analysis: store.latestAnalysisJob(session.id) });
   });
 
   app.get('/api/sessions/:id/events', (c) => {
@@ -60,7 +75,14 @@ export function createApp(opts: ServerOptions): { app: Hono; worker: WorkerHandl
 
   app.post('/api/sessions/:id/analyze', (c) => {
     const id = c.req.param('id');
-    if (!store.getSession(id)) return c.json({ error: 'not found' }, 404);
+    const session = store.getSession(id);
+    if (!session) return c.json({ error: 'not found' }, 404);
+    const cfg = loadConfig();
+    if (!cfg.consent.externalAnalysis) return c.json({ error: 'Enable external analysis consent in Settings first.' }, 409);
+    try { createRunner({ agent: session.agent }); }
+    catch (error) { return c.json({ error: (error as Error).message }, 400); }
+    const latest = store.latestAnalysisJob(id);
+    if (latest?.status === 'pending' || latest?.status === 'running') return c.json({ queued: true });
     store.enqueue('analyze', { sessionId: id, force: true });
     return c.json({ queued: true });
   });

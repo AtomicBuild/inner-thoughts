@@ -25,8 +25,12 @@ export interface SessionDetail {
   session: { id: string; title: string | null; repository: string | null; agent: string; model: string | null; gitBranch: string | null; startedAt: string; endedAt: string; status: string };
   signals: Signals;
   journal: { entry: JournalEntry; recommendations: Recommendation[]; observations: Observation[] } | null;
+  analysis: { status: 'pending' | 'running' | 'done' | 'failed'; error: string | null } | null;
 }
 export interface Status { sessions: number; jobs: { pending: number; running: number; failed: number }; analyzing: string | null; consent: boolean; runner: string }
+export interface AnalysisConfig {
+  consent: { externalAnalysis: boolean }; excludedRepositories: string[];
+}
 export interface SearchHit { sessionId: string; title: string | null; startedAt: string; kind: 'event' | 'journal'; eventId: string | null; snippet: string }
 export interface Patterns {
   weeks: Array<{ weekStart: string; sessions: number; categories: Array<{ category: string; rootCause: string | null; count: number; sessions: number }> }>;
@@ -38,7 +42,12 @@ export interface Patterns {
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const r = await fetch(url, { headers: { 'content-type': 'application/json' }, ...init });
-  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  if (!r.ok) {
+    const text = await r.text();
+    let message = text;
+    try { message = (JSON.parse(text) as { error?: string }).error ?? text; } catch { /* non-JSON error */ }
+    throw new Error(message || `Request failed (${r.status})`);
+  }
   return (await r.json()) as T;
 }
 
@@ -57,9 +66,9 @@ export const api = {
   asset: (id: string) => req<{ filename: string; text: string }>(`/api/recommendations/${id}/asset`),
   search: (q: string) => req<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),
   patterns: (weeks = 8) => req<Patterns>(`/api/patterns?weeks=${weeks}`),
-  config: () => req<{ consent: { externalAnalysis: boolean }; runner: string; models: { small: string; strong: string }; excludedRepositories: string[] }>('/api/config'),
-  setConfig: (patch: { consent?: boolean; excludedRepositories?: string[]; models?: { small?: string; strong?: string } }) =>
-    req('/api/config', { method: 'PATCH', body: JSON.stringify(patch) }),
+  config: () => req<AnalysisConfig>('/api/config'),
+  setConfig: (patch: { consent?: boolean; excludedRepositories?: string[] }) =>
+    req<AnalysisConfig>('/api/config', { method: 'PATCH', body: JSON.stringify(patch) }),
 };
 
 export const fmtDate = (iso: string) => iso.slice(0, 16).replace('T', ' ');

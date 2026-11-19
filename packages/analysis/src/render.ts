@@ -50,6 +50,6 @@ export function renderJournal(r: AnalysisResult, events: Event[]): string {
     lines.push('', `Observations (${r.observations.length})`);
     for (const o of r.observations) lines.push(`  - ${o.category} (${o.suspectedRootCause ?? '?'}, ${Math.round(o.confidence * 100)}%): ${o.description}`);
   }
-  lines.push('', `cost $${r.costUsd.toFixed(4)}`);
+  lines.push('', r.costUsd === null ? 'cost not reported by provider (token usage recorded)' : `cost $${r.costUsd.toFixed(4)}`);
   return lines.join('\n');
 }

@@ -6,8 +6,6 @@ import { defaultDataDir } from './store.js';
 
 export interface Config {
   consent: { externalAnalysis: boolean };
-  runner: 'claude-cli' | 'anthropic-api';
-  models: { small: string; strong: string };
   excludedRepositories: string[];
   retentionDays: number | null;
   // Sessions that ended within this many days are queued for analysis on
@@ -17,8 +15,6 @@ export interface Config {
 
 export const DEFAULT_CONFIG: Config = {
   consent: { externalAnalysis: false },
-  runner: 'claude-cli',
-  models: { small: 'haiku', strong: 'sonnet' },
   excludedRepositories: [],
   retentionDays: null,
   autoAnalyzeDays: 7,
@@ -31,9 +27,16 @@ export function configPath(dir = defaultDataDir()): string {
 export function loadConfig(dir = defaultDataDir()): Config {
   try {
     const raw = JSON.parse(fs.readFileSync(configPath(dir), 'utf8')) as Partial<Config>;
-    return { ...DEFAULT_CONFIG, ...raw, consent: { ...DEFAULT_CONFIG.consent, ...raw.consent }, models: { ...DEFAULT_CONFIG.models, ...raw.models } };
+    // Pick supported fields explicitly: legacy API runners and model overrides
+    // must never override the source provider's login or model configuration.
+    return {
+      consent: { externalAnalysis: raw.consent?.externalAnalysis === true },
+      excludedRepositories: Array.isArray(raw.excludedRepositories) ? raw.excludedRepositories.filter((p) => typeof p === 'string') : [],
+      retentionDays: raw.retentionDays ?? DEFAULT_CONFIG.retentionDays,
+      autoAnalyzeDays: raw.autoAnalyzeDays ?? DEFAULT_CONFIG.autoAnalyzeDays,
+    };
   } catch {
-    return { ...DEFAULT_CONFIG };
+    return { ...DEFAULT_CONFIG, consent: { ...DEFAULT_CONFIG.consent }, excludedRepositories: [] };
   }
 }
 
