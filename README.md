@@ -84,9 +84,10 @@ Codex import does not install a hook or enable external analysis.
 
 Analysis automatically uses the provider that created each session: Claude Code
 sessions run through `claude -p`; Codex sessions run through `codex exec`.
-Each CLI reuses its existing login and resolves its own configured model. Inner
-Thoughts does not collect API keys or offer model selection. Old `runner` and
-`models` settings are ignored; the CLI config commands for them are removed.
+Each CLI reuses its existing login; Inner Thoughts does not collect API keys.
+Claude Code analysis pins a model alias (`claudeModel`, default `sonnet`, see
+[Usage and cost](#usage-and-cost)); Codex resolves its own configured model.
+Old `runner` and `models` settings are ignored.
 
 1. Install the matching CLI and sign in using its normal login flow. It must be
    available on PATH or in its standard standalone installation directory
@@ -107,6 +108,51 @@ Redacted prompts are logged locally. Token usage is recorded when reported;
 unknown dollar costs remain unknown, and `codex-configured` identifies runs
 where the CLI does not report the resolved model name. CLI account limits apply.
 
+### Usage and cost
+
+Analysis is two model calls per session (observations, then journal). Trivial
+sessions (few tool calls, no errors, corrections or edits) are skipped without
+a model call.
+
+**Who pays.** Calls go through the provider's CLI with its existing login:
+
+- Signed in with a Claude subscription (Pro/Max): nothing is billed separately.
+  Analysis draws from the same usage limits as interactive Claude Code, including
+  the 5-hour windows.
+- With `ANTHROPIC_API_KEY` set in the environment that runs Inner Thoughts:
+  billed to that API account.
+
+The `cost_usd` recorded in `analyzer_runs` is the `total_cost_usd` the Claude CLI
+reports: the API-price equivalent of the tokens used, not a charge. Codex does
+not report cost.
+
+**Per session.** Measured on the pilot with prompts v3 and `sonnet`: about
+**US$ 0.07 per session** (range US$ 0.04 to 0.12). Estimates for a backfill
+(pilot volume, about 3 sessions a day; scale by your own session count):
+
+| Window  | Sessions | Estimated cost |
+| ------- | -------- | -------------- |
+| 7 days  | ~21      | ~US$ 1.50      |
+| 14 days | ~41      | ~US$ 3         |
+| 30 days | ~69      | ~US$ 5         |
+
+On the pilot this was about 0.3% of the API-equivalent usage of the same
+Claude Code sessions. For lighter use (shorter sessions on Sonnet) expect a few
+percent. A backfill spends it all at once, in one 5-hour window, so run it when
+you are not working. By default only sessions that ended in the last
+`autoAnalyzeDays` (7) days are queued on import.
+
+**Model.** Claude analysis runs `claude -p --model <claudeModel>` so the cost does
+not depend on your interactive default (Opus or Fable would cost 2x to 5x more).
+Set it in `~/.inner-thoughts/config.json`:
+
+```json
+{ "claudeModel": "sonnet" }
+```
+
+Any alias or model ID the CLI accepts works (`haiku` is cheaper, but its analysis
+quality was not measured). `"default"` uses the CLI's configured model.
+
 To open the UI without importing or queuing new sessions:
 
 ```bash
@@ -122,8 +168,8 @@ To build the npm package: `pnpm --filter inner-thoughts bundle && cd packages/cl
    rollouts. Both normalize transcripts into agent-independent events.
 2. `redaction` strips secrets before anything is stored.
 3. `analysis` computes deterministic signals (errors, retries, user
-   corrections, tests, files touched), builds a compact digest, and asks the source CLI’s configured
-   model for observations with evidence (event ids are validated), then a
+   corrections, tests, files touched), builds a compact digest, and asks the source CLI's
+   model (pinned for Claude, see `claudeModel`) for observations with evidence (event ids are validated), then a
    journal entry and recommendations.
 4. `server` + `web` serve the journal: evidence links, inline editing,
    feedback, approval → asset text to copy. The app never writes into your
