@@ -119,6 +119,8 @@ export interface Store {
   getEventsByIds(sessionId: string, ids: string[]): Event[];
   nextJob(kind: string): Job | null;
   finishJob(id: number, error?: string): void;
+  // Most recent job of this kind for a session (status: pending | running | done | failed).
+  latestJob(kind: string, sessionId: string): { status: string; error: string | null } | null;
   countJobs(kind: string): { pending: number; running: number; failed: number };
   latestAnalysisJob(sessionId: string): AnalysisJobStatus | null;
   observationCounts(since: string | null, until: string | null): CategoryCount[];
@@ -273,6 +275,7 @@ export function openStore(dir = defaultDataDir()): Store {
     nextJob: db.prepare(`SELECT id, kind, payload, attempts FROM jobs WHERE kind = ? AND status = 'pending' ORDER BY id LIMIT 1`),
     startJob: db.prepare(`UPDATE jobs SET status = 'running', attempts = attempts + 1, updated_at = datetime('now') WHERE id = ?`),
     finishJob: db.prepare(`UPDATE jobs SET status = ?, error = ?, updated_at = datetime('now') WHERE id = ?`),
+    latestJob: db.prepare(`SELECT status, error FROM jobs WHERE kind = ? AND json_extract(payload, '$.sessionId') = ? ORDER BY id DESC LIMIT 1`),
     countJobs: db.prepare(
       `SELECT SUM(status = 'pending') AS pending, SUM(status = 'running') AS running, SUM(status = 'failed') AS failed FROM jobs WHERE kind = ?`,
     ),
@@ -418,6 +421,7 @@ export function openStore(dir = defaultDataDir()): Store {
       return { ...row, payload: JSON.parse(row.payload) as Record<string, unknown> };
     },
     finishJob: (id, error) => void stmts.finishJob.run(error ? 'failed' : 'done', error ?? null, id),
+    latestJob: (kind, sessionId) => (stmts.latestJob.get(kind, sessionId) as { status: string; error: string | null } | undefined) ?? null,
     countJobs: (kind) => {
       const r = stmts.countJobs.get(kind) as { pending: number | null; running: number | null; failed: number | null };
       return { pending: r.pending ?? 0, running: r.running ?? 0, failed: r.failed ?? 0 };

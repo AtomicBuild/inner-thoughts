@@ -10,6 +10,8 @@ import { startWorker, type WorkerHandle } from './worker.js';
 import { weeklyReflection } from './reflect.js';
 import { buildOverview } from './overview.js';
 import { buildDashboard } from './dashboard.js';
+import { integrationStatuses, providerReadiness } from './integrations.js';
+import { INTEGRATIONS } from '@inner-thoughts/core';
 
 export interface ServerOptions {
   store: Store;
@@ -17,6 +19,8 @@ export interface ServerOptions {
   port?: number;
   log?: (m: string) => void;
   worker?: boolean;
+  // Re-scan the enabled agents' transcripts; provided by the CLI, which owns ingest.
+  importSessions?: () => { ingested: number };
 }
 
 const APPROVALS = new Set(['pending', 'approved', 'rejected']);
@@ -24,7 +28,7 @@ const FEEDBACKS = new Set(['useful', 'incorrect', 'completed']);
 
 function publicConfig(cfg: Config) {
   return {
-    consent: cfg.consent, excludedRepositories: cfg.excludedRepositories,
+    consent: cfg.consent, integrations: cfg.integrations, excludedRepositories: cfg.excludedRepositories,
   };
 }
 
@@ -40,10 +44,12 @@ export function createApp(opts: ServerOptions): { app: Hono; worker: WorkerHandl
   });
 
   app.get('/api/config', (c) => c.json(publicConfig(loadConfig())));
+  app.post('/api/import', (c) => c.json(opts.importSessions ? opts.importSessions() : { ingested: 0 }));
+  app.get('/api/integrations', async (c) => c.json(await integrationStatuses(store, loadConfig(), c.req.query('fresh') === '1')));
   app.patch('/api/config', async (c) => {
     let body: Record<string, unknown>;
     try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON settings.' }, 400); }
-    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some((key) => !['consent', 'excludedRepositories'].includes(key))) {
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some((key) => !['consent', 'excludedRepositories', 'integrations'].includes(key))) {
       return c.json({ error: 'Unsupported settings. Analysis uses the session provider’s CLI login and configured model.' }, 400);
     }
     const cfg = loadConfig();
@@ -55,17 +61,26 @@ export function createApp(opts: ServerOptions): { app: Hono; worker: WorkerHandl
       if (!Array.isArray(body.excludedRepositories) || !body.excludedRepositories.every((p) => typeof p === 'string')) return c.json({ error: 'Excluded repositories must be a list of paths.' }, 400);
       cfg.excludedRepositories = body.excludedRepositories;
     }
+    if (body.integrations !== undefined) {
+      const wanted = body.integrations as Record<string, unknown>;
+      if (!wanted || typeof wanted !== 'object' || Array.isArray(wanted)) return c.json({ error: 'Integrations must be an object of true/false values.' }, 400);
+      for (const info of INTEGRATIONS) {
+        const v = wanted[info.id];
+        if (typeof v === 'boolean' && (info.available || !v)) cfg.integrations[info.id] = v;
+      }
+    }
     saveConfig(cfg);
     return c.json(publicConfig(cfg));
   });
 
   app.get('/api/sessions', (c) => c.json(store.listSessions()));
 
-  app.get('/api/sessions/:id', (c) => {
+  app.get('/api/sessions/:id', async (c) => {
     const session = store.getSession(c.req.param('id'));
     if (!session) return c.json({ error: 'not found' }, 404);
     const events = store.getEvents(session.id);
-    return c.json({ session, signals: computeSignals(events), journal: store.getJournal(session.id), analysis: store.latestAnalysisJob(session.id) });
+    const provider = await providerReadiness(session.agent, c.req.query('fresh') === '1');
+    return c.json({ session, signals: computeSignals(events), journal: store.getJournal(session.id), analysis: store.latestAnalysisJob(session.id), provider });
   });
 
   app.get('/api/sessions/:id/events', (c) => {

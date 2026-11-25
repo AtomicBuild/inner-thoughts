@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../api';
+import { api, fmtDate, type Integration } from '../api';
 import { Sessions } from './Sessions';
 
 export function Settings() {
@@ -8,8 +8,11 @@ export function Settings() {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [integrations, setIntegrations] = useState<Integration[]>([]);
+  const [importMsg, setImportMsg] = useState('');
   useEffect(() => {
     api.config().then(setCfg).catch((e: Error) => setError(e.message));
+    api.integrations().then(setIntegrations).catch(() => setIntegrations([]));
   }, []);
   const save = async (patch: Parameters<typeof api.setConfig>[0]) => {
     setSaving(true); setSaved(false); setError(null);
@@ -17,6 +20,23 @@ export function Settings() {
     catch (e) { setError((e as Error).message); }
     finally { setSaving(false); }
   };
+  const toggle = async (id: string, on: boolean) => {
+    await save({ integrations: { [id]: on } });
+    if (on) {
+      setImportMsg('Importing sessions…');
+      try {
+        const r = await api.importSessions();
+        setImportMsg(r.ingested ? `Imported ${r.ingested} sessions.` : 'Nothing new to import.');
+      } catch (e) { setImportMsg((e as Error).message); }
+    } else setImportMsg('');
+    setIntegrations(await api.integrations());
+  };
+  const state = (i: Integration) =>
+    !i.available ? 'Not supported yet'
+      : !i.enabled ? (i.detected ? 'Found · off' : 'Not found')
+      : i.readiness?.state === 'not-logged-in' ? 'Not logged in'
+      : i.readiness?.state === 'not-installed' ? 'CLI missing'
+      : i.detected ? 'Connected' : 'On · not found';
   if (!cfg && error) return <p className="error" role="alert">{error}</p>;
   if (!cfg) return <p className="muted">Loading…</p>;
   return (
@@ -24,8 +44,35 @@ export function Settings() {
       {error && <p className="error" role="alert">{error}</p>}
       <p className="muted" role="status">{saving ? 'Saving…' : saved ? 'Settings saved.' : ''}</p>
       <div className="card">
+        <h3>Coding agents</h3>
+        <p className="muted">Choose which agents Inner Thoughts reads sessions from. Sessions from all of them land in the same journal. Analysis always goes through the agent's own login and model.</p>
+        <ul className="recent">
+          {integrations.map((i) => (
+            <li key={i.id}>
+              <label>
+                <input type="checkbox" disabled={saving || !i.available} checked={i.enabled} onChange={(e) => void toggle(i.id, e.target.checked)} /> <b>{i.name}</b>
+              </label>
+              <span className="tag">{state(i)}</span>
+              <div className="muted">
+                {i.sessions > 0 ? `${i.sessions} sessions imported${i.lastSessionAt ? ` · last ${fmtDate(i.lastSessionAt)}` : ''}` : i.available ? 'No sessions imported yet' : 'Not supported yet'} · Analysis: {i.analysis}
+              </div>
+              {i.enabled && i.hookCommand && <div className="muted">Auto-import hook: <span className="mono">{i.hookCommand}</span></div>}
+              {i.readiness && (i.readiness.state === 'not-installed' || i.readiness.state === 'not-logged-in') && (
+                <p className="error" role="alert">
+                  {i.readiness.message} Run <span className="mono">{i.readiness.fix}</span>, then{' '}
+                  <button className="link" onClick={() => api.integrations(true).then(setIntegrations)}>check again</button>.
+                </p>
+              )}
+              {i.available && i.enabled && !i.detected && <div className="muted">No transcripts found on this machine yet.</div>}
+            </li>
+          ))}
+        </ul>
+        {integrations.length > 0 && integrations.every((i) => !i.enabled) && <p className="error">No agent is on, so nothing will be imported.</p>}
+        {importMsg && <p className="muted" role="status">{importMsg}</p>}
+      </div>
+      <div className="card">
         <h3>Analysis provider</h3>
-        <p>Codex sessions use your Codex CLI login. Claude Code sessions use your Claude Code CLI login.</p>
+        <p>Codex sessions use your Codex CLI login, Claude Code sessions your Claude Code CLI login, and Cursor sessions your <span className="mono">cursor-agent</span> login.</p>
         <p>Install and sign in to the matching CLI on this computer. Analysis uses its configured model automatically.</p>
       </div>
       <div className="card">

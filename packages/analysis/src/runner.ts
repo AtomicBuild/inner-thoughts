@@ -7,6 +7,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { redact } from '@inner-thoughts/redaction';
 import { resolveCli } from './cli-path.js';
+import { cursorAgentBin, explainProviderError } from './readiness.js';
 
 export interface LlmRequest { system: string; user: string; schema: unknown }
 export interface LlmResponse {
@@ -142,8 +143,62 @@ class CodexCliRunner implements LlmRunner {
   }
 }
 
+// Cursor's CLI has no system-prompt, schema or tool-disable flags, so the
+// instructions and schema travel in the prompt and the JSON is parsed out of
+// the reply. No --model: the user's Cursor model is used.
+function extractJson(text: string): unknown {
+  const body = text.replace(/^```(?:json)?\s*|\s*```$/g, '').trim();
+  try {
+    return JSON.parse(body);
+  } catch {
+    const start = body.indexOf('{');
+    const end = body.lastIndexOf('}');
+    if (start < 0 || end <= start) throw new Error('Cursor returned no JSON object. Retry the session.');
+    return parseObject(body.slice(start, end + 1), 'Cursor');
+  }
+}
+
+class CursorCliRunner implements LlmRunner {
+  kind = 'cursor-cli';
+  constructor(private logDir?: string) {}
+  async complete(raw: LlmRequest): Promise<LlmResponse> {
+    const req = prepare(raw, this.logDir);
+    const prompt = [
+      req.system,
+      'Do not use tools or read files. Reply with ONLY one JSON object (no prose, no code fence) that validates against this JSON Schema:',
+      JSON.stringify(req.schema),
+      '--- INPUT ---',
+      req.user,
+    ].join('\n\n');
+    // Run from an empty directory under the tmpdir: Cursor records the run under
+    // a transient project (ignored by discovery) and there is nothing to read or
+    // change. `-p` otherwise allows write and shell tools, so also pin read-only
+    // `ask` mode, and --trust because print mode refuses to start in an
+    // untrusted workspace.
+    const cwd = path.join(os.tmpdir(), 'inner-thoughts-cursor');
+    fs.mkdirSync(cwd, { recursive: true });
+    let out: string;
+    try {
+      out = await run(cursorAgentBin(), ['-p', '--output-format', 'json', '--mode', 'ask', '--trust', prompt], '', cwd);
+    } catch (e) {
+      throw new Error(explainProviderError('cursor', (e as Error).message) ?? (e as Error).message);
+    }
+    const res = parseObject(out, 'Cursor') as { is_error?: boolean; result?: string; usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number } };
+    if (res.is_error) throw new Error(explainProviderError('cursor', res.result ?? '') ?? `Cursor analysis failed: ${redact(res.result ?? 'Check your CLI login.').text.slice(0, 500)}`);
+    const u = res.usage;
+    return {
+      json: extractJson(res.result ?? ''),
+      model: 'cursor-default', // the CLI does not report which model answered
+      tokensIn: (u?.inputTokens ?? 0) + (u?.cacheReadTokens ?? 0) + (u?.cacheWriteTokens ?? 0),
+      tokensOut: u?.outputTokens ?? 0,
+      costUsd: null,
+    };
+  }
+}
+
 export function createRunner(cfg: RunnerConfig): LlmRunner {
   if (cfg.agent === 'codex') return new CodexCliRunner(cfg.logDir);
   if (cfg.agent === 'claude-code') return new ClaudeCliRunner(cfg.logDir);
+  if (cfg.agent === 'cursor') return new CursorCliRunner(cfg.logDir);
   throw new Error(`Analysis is not supported for agent "${cfg.agent}" yet.`);
 }

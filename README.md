@@ -116,7 +116,10 @@ To build the npm package: `pnpm --filter inner-thoughts bundle && cd packages/cl
 
 1. `adapter-claude-code` discovers `~/.claude/projects/**/*.jsonl` (plus
    subagent transcripts); `adapter-codex` discovers active and archived Codex
-   rollouts. Both normalize transcripts into agent-independent events.
+   rollouts; `adapter-cursor` discovers `~/.cursor/projects/*/agent-transcripts`.
+   All normalize transcripts into agent-independent events. Cursor transcripts
+   have no tool results, token usage or model, so those signals are empty for
+   Cursor sessions.
 2. `redaction` strips secrets before anything is stored.
 3. `analysis` computes deterministic signals (errors, retries, user
    corrections, tests, files touched), builds a compact digest, and asks the source CLI’s configured
@@ -141,11 +144,61 @@ that feeds back into the journal. See `packages/claude-mod/README.md`.
 claude --plugin-dir /path/to/inner-thoughts/packages/claude-mod
 ```
 
+## In the chat (Cursor)
+
+Step-by-step guide, from installation to daily use: `docs/cursor-integration.md`.
+
+Cursor has no plugin API for panes, so the same journey runs through its hooks,
+MCP and slash commands. One command installs everything under `~/.cursor`
+(nothing is written into your repositories; your existing hooks, MCP servers
+and commands are kept, and `hook uninstall` removes only ours):
+
+```bash
+inner-thoughts hook install --agent cursor   # then restart Cursor
+```
+
+- **Lessons in context.** A `sessionStart` hook (`inner-thoughts cursor-context`)
+  adds the approved lessons for the workspace to the agent's context. This is
+  best effort: some Cursor builds drop `additional_context` from this hook
+  (a known Cursor bug), so the MCP tools below are the reliable path.
+- **MCP server `inner-thoughts`** (`inner-thoughts mcp`) with tools
+  `inner_lessons`, `inner_overview`, `inner_review`, `inner_asset` and
+  `inner_feedback`.
+- **`/inner`** walks the recommendations waiting for a verdict one at a time
+  (approve, reject or later) with the week in three lines; **`/inner-lessons`**
+  lists the lessons in play and puts one in place. The agent only records a
+  verdict after you give it.
+
+**Extension (panels, like the Claude Code mod).** `packages/cursor-extension`
+adds what chat commands cannot: a status item (`3 lessons · 2 to review`), a
+**Review** panel (one recommendation at a time: Approve `a`, Reject `r`, Later
+`l`, Why? `w`; the week; latest sessions; this repository or all), a **Lessons**
+panel (cards by kind, Copy rule, Done) and **Compare** (the same prompt answered
+twice through `cursor-agent -p`, with and without the lessons, side by side,
+with a vote that marks the recommendations useful). It runs the same CLI
+commands as the Claude Code mod. Command palette: *Inner Thoughts: Review
+recommendations / Lessons in play / Compare with and without lessons*.
+
+```bash
+pnpm --filter inner-thoughts-cursor package          # builds inner-thoughts.vsix
+cursor --install-extension packages/cursor-extension/inner-thoughts.vsix
+```
+
+The extension finds the CLI from the entry `hook install --agent cursor`
+registered in `~/.cursor/mcp.json`, or from the `innerThoughts.command` setting.
+
+Not available in Cursor: the band above the chat prompt (the status item is in
+the status bar instead) and handing a picked answer to the agent as the next
+prompt (Compare offers Copy answer).
+
 ## Known limits (MVP)
 
-- Claude Code and local Codex rollouts are supported. The Cursor adapter is planned.
-- No daemon: import runs when you run `ingest` or `open`; Claude Code also has a
-  `SessionEnd` hook. Codex does not yet have automatic import hooks.
+- Claude Code, local Codex rollouts and Cursor are supported. Cursor is opt-in
+  (Settings, or `inner-thoughts integrations`). There is no model picker for
+  Cursor: analysis of Cursor sessions runs through `cursor-agent -p` (install
+  the Cursor CLI and `cursor-agent login`) and uses the model Cursor is set to.
+- No daemon: import runs when you run `ingest` or `open`; Claude Code and Cursor
+  also have hooks. Codex does not yet have automatic import hooks.
 - Model-generated analysis uses your existing CLI account and its usage limits.
 - GitHub outcomes and team sync are out of scope. Context injection exists
   only through the Claude Code mod (`packages/claude-mod`).

@@ -73,7 +73,7 @@ export function SessionPage({ id }: { id: string }) {
   const [err, setErr] = useState<string | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [requestingAnalysis, setRequestingAnalysis] = useState(false);
-  const load = () => api.session(sid).then(setD).catch((e) => setErr(String(e)));
+  const load = (fresh = false) => api.session(sid, fresh).then(setD).catch((e) => setErr(String(e)));
   useEffect(() => {
     setAnalysisError(null);
     load();
@@ -81,7 +81,7 @@ export function SessionPage({ id }: { id: string }) {
   }, [sid]);
   useEffect(() => {
     if (!d || (d.session.status === 'analyzed' && d.analysis?.status !== 'pending' && d.analysis?.status !== 'running')) return;
-    const t = setInterval(load, 5000);
+    const t = setInterval(() => load(), 5000);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sid, d?.session.status, d?.analysis?.status]);
@@ -91,7 +91,7 @@ export function SessionPage({ id }: { id: string }) {
   const { session, signals: s, journal } = d;
   const entry = journal?.entry ?? null;
 
-  const save = (patch: Partial<JournalEntry>) => entry && api.updateJournal(entry.id, patch).then(load);
+  const save = (patch: Partial<JournalEntry>) => entry && api.updateJournal(entry.id, patch).then(() => load());
   const setRec = (r: Recommendation) => setD((x) => x && x.journal ? { ...x, journal: { ...x.journal, recommendations: x.journal.recommendations.map((o) => (o.id === r.id ? r : o)) } } : x);
 
   return (
@@ -101,10 +101,15 @@ export function SessionPage({ id }: { id: string }) {
         <span className="grow" />
         <button disabled={requestingAnalysis || d.analysis?.status === 'pending' || d.analysis?.status === 'running'} onClick={() => {
           setAnalysisError(null); setRequestingAnalysis(true);
-          api.analyze(sid).then(load).catch((e: Error) => setAnalysisError(e.message)).finally(() => setRequestingAnalysis(false));
+          api.analyze(sid).then(() => load()).catch((e: Error) => setAnalysisError(e.message)).finally(() => setRequestingAnalysis(false));
         }}>{journal ? 'Re-analyze' : 'Analyze'}</button>
         <button className="danger" onClick={() => { if (confirm('Delete this session and its journal? This cannot be undone.')) api.deleteSession(sid).then(() => (location.hash = '#/')); }}>Delete</button>
       </div>
+      {(d.provider.state === 'not-installed' || d.provider.state === 'not-logged-in') && (
+        <p className="error" role="alert">
+          {d.provider.message} Run <span className="mono">{d.provider.fix}</span>, then <button className="link" onClick={() => load(true)}>check again</button>.
+        </p>
+      )}
       {analysisError && <p className="error" role="alert">{analysisError} <a href="#/settings">Open Settings</a></p>}
       {d.analysis?.status === 'pending' && <p className="muted" role="status">Analysis queued. Results will appear when it completes.</p>}
       {d.analysis?.status === 'running' && <p className="muted" role="status">Analyzing this session…</p>}

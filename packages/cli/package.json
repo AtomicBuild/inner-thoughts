@@ -26,6 +26,7 @@
   "devDependencies": {
     "@inner-thoughts/adapter-claude-code": "workspace:*",
     "@inner-thoughts/adapter-codex": "workspace:*",
+    "@inner-thoughts/adapter-cursor": "workspace:*",
     "@inner-thoughts/analysis": "workspace:*",
     "@inner-thoughts/core": "workspace:*",
     "@inner-thoughts/redaction": "workspace:*",

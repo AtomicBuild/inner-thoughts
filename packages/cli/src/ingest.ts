@@ -4,14 +4,17 @@
 import * as fs from 'node:fs';
 import { discoverSessions, parseSession } from '@inner-thoughts/adapter-claude-code';
 import { discoverSessions as discoverCodex, parseSession as parseCodex } from '@inner-thoughts/adapter-codex';
+import { discoverCursorSessions, parseCursorSession } from '@inner-thoughts/adapter-cursor';
 import { isExcludedRepository, redact } from '@inner-thoughts/redaction';
 import type { Store } from '@inner-thoughts/store';
-import type { Event } from '@inner-thoughts/core';
+import type { AgentId, Event, NormalizedSession } from '@inner-thoughts/core';
 
 export interface IngestOptions {
-  agent?: 'claude-code' | 'codex' | 'all';
-  baseDir?: string;
+  agent?: AgentId | 'all'; // explicit source, e.g. --agent codex
+  agents?: AgentId[]; // enabled integrations; default: Claude Code and Codex
+  baseDir?: string; // Claude projects directory
   codexHome?: string;
+  cursorDir?: string; // Cursor projects directory
   sessionId?: string;
   excludedRepositories?: string[];
   autoAnalyzeDays?: number; // undefined = never enqueue
@@ -28,10 +31,44 @@ export interface IngestResult {
   queued: number;
 }
 
-function fingerprint(src: { mainPath: string; subagentPaths?: string[]; customTitlePath?: string | null; fingerprint?: string }): string {
+// Adapter-neutral view of one session on disk.
+interface Source {
+  sessionId: string;
+  mainPath: string; // checkpoint key
+  fingerprint?: string;
+  files: string[];
+  parse: () => NormalizedSession | null;
+}
+
+function discoverAll(opts: IngestOptions): Source[] {
+  // Keep --base-dir imports scoped to Claude unless an agent is specified.
+  const wanted: AgentId[] = opts.agent && opts.agent !== 'all' ? [opts.agent]
+    : opts.agent === 'all' ? ['claude-code', 'codex', 'cursor']
+    : opts.baseDir ? ['claude-code']
+    : opts.cursorDir ? ['cursor']
+    : opts.agents ?? ['claude-code', 'codex'];
+  const out: Source[] = [];
+  if (wanted.includes('claude-code')) {
+    for (const s of discoverSessions(opts.baseDir)) {
+      out.push({ sessionId: s.sessionId, mainPath: s.mainPath, files: [s.mainPath, ...s.subagentPaths, ...(s.customTitlePath ? [s.customTitlePath] : [])], parse: () => parseSession(s) });
+    }
+  }
+  if (wanted.includes('codex')) {
+    for (const s of discoverCodex(opts.codexHome)) {
+      out.push({ sessionId: s.sessionId, mainPath: s.mainPath, fingerprint: s.fingerprint, files: [s.mainPath], parse: () => parseCodex(s) });
+    }
+  }
+  if (wanted.includes('cursor')) {
+    for (const s of discoverCursorSessions(opts.cursorDir)) {
+      out.push({ sessionId: s.sessionId, mainPath: s.mainPath, files: [s.mainPath, ...s.subagentPaths], parse: () => parseCursorSession(s) });
+    }
+  }
+  return out;
+}
+
+function fingerprint(src: Source): string {
   if (src.fingerprint) return src.fingerprint;
-  const files = [src.mainPath, ...(src.subagentPaths ?? []), ...(src.customTitlePath ? [src.customTitlePath] : [])];
-  return files
+  return src.files
     .map((f) => {
       const st = fs.statSync(f);
       return `${f}:${st.size}:${st.mtimeMs}`;
@@ -51,22 +88,17 @@ function redactEvent(e: Event): { event: Event; hits: number } {
 export function ingest(store: Store, opts: IngestOptions = {}): IngestResult {
   const log = opts.log ?? (() => {});
   const res: IngestResult = { discovered: 0, ingested: 0, skipped: 0, excluded: 0, empty: 0, redactions: 0, queued: 0 };
-  // Keep --base-dir imports scoped to Claude unless an agent is specified.
-  const agent = opts.agent ?? (opts.baseDir ? 'claude-code' : 'all');
-  let sources = [
-    ...(agent !== 'codex' ? discoverSessions(opts.baseDir).map((src) => ({ src, parse: () => parseSession(src) })) : []),
-    ...(agent !== 'claude-code' ? discoverCodex(opts.codexHome).map((src) => ({ src, parse: () => parseCodex(src) })) : []),
-  ];
-  if (opts.sessionId) sources = sources.filter(({ src }) => src.sessionId === opts.sessionId);
+  let sources = discoverAll(opts);
+  if (opts.sessionId) sources = sources.filter((s) => s.sessionId === opts.sessionId);
   res.discovered = sources.length;
 
-  for (const { src, parse } of sources) {
+  for (const src of sources) {
     const fp = fingerprint(src);
     if (store.getCheckpoint(src.mainPath) === fp) {
       res.skipped++;
       continue;
     }
-    const parsed = parse();
+    const parsed = src.parse();
     if (!parsed) {
       res.empty++;
       store.setCheckpoint(src.mainPath, fp);

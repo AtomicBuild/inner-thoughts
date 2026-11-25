@@ -39,6 +39,12 @@ importers:
         specifier: ^13.0.3
         version: 13.0.3
 
+  packages/adapter-cursor:
+    dependencies:
+      '@inner-thoughts/core':
+        specifier: workspace:*
+        version: link:../core
+
   packages/analysis:
     dependencies:
       '@inner-thoughts/core':
@@ -63,6 +69,9 @@ importers:
       '@inner-thoughts/adapter-codex':
         specifier: workspace:*
         version: link:../adapter-codex
+      '@inner-thoughts/adapter-cursor':
+        specifier: workspace:*
+        version: link:../adapter-cursor
       '@inner-thoughts/analysis':
         specifier: workspace:*
         version: link:../analysis
@@ -91,6 +100,22 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
 
+  packages/cursor-extension:
+    dependencies:
+      '@inner-thoughts/core':
+        specifier: workspace:*
+        version: link:../core
+      '@inner-thoughts/redaction':
+        specifier: workspace:*
+        version: link:../redaction
+    devDependencies:
+      '@types/vscode':
+        specifier: ^1.90.0
+        version: 1.146.0
+      esbuild:
+        specifier: ^0.24.0
+        version: 0.24.2
+
   packages/redaction:
     dependencies:
       '@inner-thoughts/core':
@@ -102,6 +127,12 @@ importers:
       '@hono/node-server':
         specifier: ^2.1.6
         version: 2.1.6(hono@4.13.16)
+      '@inner-thoughts/adapter-claude-code':
+        specifier: workspace:*
+        version: link:../adapter-claude-code
+      '@inner-thoughts/adapter-cursor':
+        specifier: workspace:*
+        version: link:../adapter-cursor
       '@inner-thoughts/analysis':
         specifier: workspace:*
         version: link:../analysis
@@ -740,6 +771,9 @@ packages:
 
   '@types/react@19.3.0':
     resolution: {integrity: sha512-N0rFCuH9YoxG9/m61l9MfpJKfmLOVU0em7ipIz6TRgSSkvReLB9vL85GB+yr8Bs5leqpvg96JSwF4ZS1s4viQg==}
+
+  '@types/vscode@1.146.0':
+    resolution: {integrity: sha512-OtU25faeM997QQsW+D07FN9cX06j+EEI4aQaPw/UO3HWlCM39N1W7fG8ewhdZKluut31KffyMsmDzJzgMu6t8Q==}
 
   '@vitejs/plugin-react@6.2.1':
     resolution: {integrity: sha512-9KyWCij3r0+qLG3Q62vBmv0VyevmYibAtxaCIVK9o0k6CXgaajZRIe8tpfchQcdZArJ5b/7OrIz4W3b2uxVRDA==}
@@ -1493,6 +1527,8 @@ snapshots:
   '@types/react@19.3.0':
     dependencies:
       csstype: 3.2.3
+
+  '@types/vscode@1.146.0': {}
 
   '@vitejs/plugin-react@6.2.1(vite@8.3.5(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15))':
     dependencies:

@@ -59,3 +59,56 @@ export function uninstallHook(): void {
   if (settings.hooks.SessionEnd.length === 0) delete settings.hooks.SessionEnd;
   fs.writeFileSync(claudeSettingsPath(), JSON.stringify(settings, null, 2) + '\n');
 }
+
+// Cursor hooks live in ~/.cursor/hooks.json. `stop` fires when the agent
+// finishes a turn, so the hook only imports the conversation; analysis is
+// queued by `open`/`init` once the session has settled.
+export const CURSOR_HOOK_MARKER = 'session-end --agent cursor';
+
+export function cursorHooksPath(): string {
+  return path.join(process.env.CURSOR_CONFIG_DIR ?? path.join(os.homedir(), '.cursor'), 'hooks.json');
+}
+
+export function cursorHookEntry(): { command: string } {
+  return { command: `${selfCommand()} session-end --agent cursor` };
+}
+
+interface CursorHooks {
+  version?: number;
+  hooks?: Record<string, Array<{ command: string }>>;
+  [k: string]: unknown;
+}
+
+function readCursorHooks(): CursorHooks {
+  try {
+    return JSON.parse(fs.readFileSync(cursorHooksPath(), 'utf8')) as CursorHooks;
+  } catch {
+    return {};
+  }
+}
+
+const isOurs = (e: { command: string }) => e.command.includes(CURSOR_HOOK_MARKER);
+
+export function isCursorHookInstalled(h = readCursorHooks()): boolean {
+  return (h.hooks?.stop ?? []).some(isOurs);
+}
+
+export function installCursorHook(): { path: string } {
+  const h = readCursorHooks();
+  h.version ??= 1;
+  h.hooks ??= {};
+  h.hooks.stop = [...(h.hooks.stop ?? []).filter((e) => !isOurs(e)), cursorHookEntry()];
+  const p = cursorHooksPath();
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  if (fs.existsSync(p)) fs.copyFileSync(p, `${p}.bak-inner-thoughts`);
+  fs.writeFileSync(p, JSON.stringify(h, null, 2) + '\n');
+  return { path: p };
+}
+
+export function uninstallCursorHook(): void {
+  const h = readCursorHooks();
+  if (!h.hooks?.stop) return;
+  h.hooks.stop = h.hooks.stop.filter((e) => !isOurs(e));
+  if (h.hooks.stop.length === 0) delete h.hooks.stop;
+  fs.writeFileSync(cursorHooksPath(), JSON.stringify(h, null, 2) + '\n');
+}
