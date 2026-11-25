@@ -26,6 +26,8 @@ export interface IngestResult {
   empty: number;
   redactions: number;
   queued: number;
+  failed: number; // sources that could not be read; retried on the next import
+  warnings: string[];
 }
 
 function fingerprint(src: { mainPath: string; subagentPaths?: string[]; customTitlePath?: string | null; fingerprint?: string }): string {
@@ -50,23 +52,44 @@ function redactEvent(e: Event): { event: Event; hits: number } {
 
 export function ingest(store: Store, opts: IngestOptions = {}): IngestResult {
   const log = opts.log ?? (() => {});
-  const res: IngestResult = { discovered: 0, ingested: 0, skipped: 0, excluded: 0, empty: 0, redactions: 0, queued: 0 };
+  const res: IngestResult = { discovered: 0, ingested: 0, skipped: 0, excluded: 0, empty: 0, redactions: 0, queued: 0, failed: 0, warnings: [] };
+  // Callers print these even in quiet mode (see printWarnings in index.ts).
+  const warn = (message: string) => void res.warnings.push(message);
+  // One source failing (an unreadable directory, a Codex format change) must
+  // not stop the import of the other.
+  const discover = <T>(name: string, run: () => T[]): T[] => {
+    try {
+      return run();
+    } catch (e) {
+      warn(`${name} sessions skipped: ${(e as Error).message}`);
+      return [];
+    }
+  };
   // Keep --base-dir imports scoped to Claude unless an agent is specified.
   const agent = opts.agent ?? (opts.baseDir ? 'claude-code' : 'all');
   let sources = [
-    ...(agent !== 'codex' ? discoverSessions(opts.baseDir).map((src) => ({ src, parse: () => parseSession(src) })) : []),
-    ...(agent !== 'claude-code' ? discoverCodex(opts.codexHome).map((src) => ({ src, parse: () => parseCodex(src) })) : []),
+    ...(agent !== 'codex' ? discover('Claude Code', () => discoverSessions(opts.baseDir).map((src) => ({ src, parse: () => parseSession(src) }))) : []),
+    ...(agent !== 'claude-code' ? discover('Codex', () => discoverCodex(opts.codexHome, warn).map((src) => ({ src, parse: () => parseCodex(src) }))) : []),
   ];
   if (opts.sessionId) sources = sources.filter(({ src }) => src.sessionId === opts.sessionId);
   res.discovered = sources.length;
 
   for (const { src, parse } of sources) {
-    const fp = fingerprint(src);
-    if (store.getCheckpoint(src.mainPath) === fp) {
-      res.skipped++;
+    let fp: string;
+    let parsed: ReturnType<typeof parse>;
+    try {
+      fp = fingerprint(src);
+      if (store.getCheckpoint(src.mainPath) === fp) {
+        res.skipped++;
+        continue;
+      }
+      parsed = parse();
+    } catch (e) {
+      // No checkpoint is written, so the session is retried on the next import.
+      res.failed++;
+      warn(`session ${src.sessionId} skipped: ${(e as Error).message}`);
       continue;
     }
-    const parsed = parse();
     if (!parsed) {
       res.empty++;
       store.setCheckpoint(src.mainPath, fp);

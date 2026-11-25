@@ -18,7 +18,7 @@ export interface Signals {
   durationMinutes: number;
   tokensIn: number;
   tokensOut: number;
-  // Heuristic for "complicated session": routes it to the stronger model
+  // Heuristic for "complicated session": raises the recommendation cap
   complicated: boolean;
   // Nothing happened worth a journal entry (Q&A, one-off command): skip the LLM
   trivial: boolean;

@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NormalizedSession } from '@inner-thoughts/core';
 import { discoverSessions, parseSession } from './index.js';
@@ -29,6 +30,15 @@ describe('Codex discovery', () => {
     expect(discoverSessions(path.join(home, 'missing'))).toEqual([]);
     vi.stubEnv('CODEX_HOME', home);
     expect(discoverSessions()).toHaveLength(2);
+  });
+
+  it('keeps rollout sessions and warns when the history database has an unknown schema', () => {
+    const { home } = fixture([meta(), message('user', 'Fix login')]);
+    for (const name of ['state_9.sqlite', 'thread_history_1.sqlite']) new Database(path.join(home, name)).close();
+    const warnings: string[] = [];
+    expect(discoverSessions(home, (m) => warnings.push(m)).map((s) => s.sessionId)).toEqual(['s1']);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('no such table');
   });
 
   it('handles large metadata headers and UTF-8 across read buffers', () => {
