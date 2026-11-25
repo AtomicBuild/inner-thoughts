@@ -31,6 +31,7 @@
   "files": [
     "dist",
     "web",
+    "skills",
     "THIRD_PARTY_NOTICES.md"
   ],
   "engines": {

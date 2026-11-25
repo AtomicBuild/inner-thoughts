@@ -116,7 +116,7 @@ export function SessionPage({ id }: { id: string }) {
       <div className="signals">
         <span>{s.userTurns} turns</span><span>{s.toolCalls} tool calls</span><span>{s.toolErrors} errors</span><span>{s.rejectedToolCalls} rejected</span>
         <span>{s.userCorrections} corrections</span><span>{s.filesChanged.length} files</span><span>tests {s.testsRun} ({s.testsFailed} failed)</span>
-        <span>{fmtTokens(s.tokensIn)} in / {fmtTokens(s.tokensOut)} out</span>{s.usedPlanMode && <span>plan mode</span>}{s.subagents > 0 && <span>{s.subagents} subagents</span>}
+        <span>{s.tokenUsageKnown ? `${fmtTokens(s.tokensIn)} in / ${fmtTokens(s.tokensOut)} out (reported)` : 'token usage unknown'}</span>{s.usedPlanMode && <span>planning</span>}{s.subagents > 0 && <span>{s.subagents} subagents</span>}
       </div>
 
       {!entry && (

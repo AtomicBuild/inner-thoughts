@@ -24,6 +24,7 @@ export interface SessionSummary {
   toolErrors: number;
   tokensIn: number;
   tokensOut: number;
+  tokenUsageKnown: number;
 }
 
 export interface AnalyzerRun {
@@ -183,7 +184,8 @@ export function openStore(dir = defaultDataDir()): Store {
          COALESCE(SUM(e.type = 'tool_call'), 0) AS toolCalls,
          COALESCE(SUM(e.type = 'tool_result' AND e.is_error = 1), 0) AS toolErrors,
          COALESCE(SUM(e.tokens_in), 0) + COALESCE(SUM(e.tokens_cache_read), 0) + COALESCE(SUM(e.tokens_cache_create), 0) AS tokensIn,
-         COALESCE(SUM(e.tokens_out), 0) AS tokensOut
+         COALESCE(SUM(e.tokens_out), 0) AS tokensOut,
+         MAX(CASE WHEN e.tokens_in IS NOT NULL OR e.tokens_out IS NOT NULL THEN 1 ELSE 0 END) AS tokenUsageKnown
        FROM sessions s LEFT JOIN events e ON e.session_id = s.id
        GROUP BY s.id ORDER BY s.started_at DESC`,
     ),

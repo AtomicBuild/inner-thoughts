@@ -18,11 +18,12 @@ const result = await build({
   target: 'node20',
   outfile: 'dist/inner-thoughts.js',
   external: ['better-sqlite3'],
-  banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
+  banner: { js: 'import { createRequire as __bundleCreateRequire } from "node:module"; const require = __bundleCreateRequire(import.meta.url);' },
   metafile: true,
   logLevel: 'info',
 });
 cpSync('../web/dist', 'web', { recursive: true });
+cpSync('../codex-mod/skills', 'skills', { recursive: true });
 cpSync('../../LICENSE', 'LICENSE');
 
 // Package folders of everything esbuild pulled from node_modules.

@@ -19,7 +19,7 @@ export interface Event {
 export interface Signals {
   userTurns: number; assistantTurns: number; toolCalls: number; toolErrors: number; rejectedToolCalls: number; repeatedErrors: number;
   userCorrections: number; filesChanged: string[]; testsRun: number; testsFailed: number; usedPlanMode: boolean; subagents: number;
-  durationMinutes: number; tokensIn: number; tokensOut: number; complicated: boolean;
+  durationMinutes: number; tokensIn: number; tokensOut: number; tokenUsageKnown: boolean; complicated: boolean;
 }
 export interface SessionDetail {
   session: { id: string; title: string | null; repository: string | null; agent: string; model: string | null; gitBranch: string | null; startedAt: string; endedAt: string; status: string };
