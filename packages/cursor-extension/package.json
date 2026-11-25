@@ -1,0 +1,48 @@
+{
+  "name": "inner-thoughts-cursor",
+  "displayName": "Inner Thoughts",
+  "description": "Inner Thoughts inside Cursor: triage recommendations, see the lessons in play and compare answers with and without them.",
+  "version": "0.1.0",
+  "publisher": "inner-thoughts",
+  "private": true,
+  "license": "MIT",
+  "engines": { "vscode": "^1.90.0" },
+  "main": "./dist/extension.cjs",
+  "activationEvents": ["onStartupFinished"],
+  "categories": ["Other"],
+  "scripts": {
+    "build": "tsc --noEmit -p tsconfig.json && node build.mjs",
+    "package": "node build.mjs && npx --yes @vscode/vsce@3 package --no-dependencies --allow-missing-repository --skip-license -o inner-thoughts.vsix"
+  },
+  "contributes": {
+    "commands": [
+      { "command": "innerThoughts.review", "title": "Inner Thoughts: Review recommendations" },
+      { "command": "innerThoughts.lessons", "title": "Inner Thoughts: Lessons in play" },
+      { "command": "innerThoughts.compare", "title": "Inner Thoughts: Compare with and without lessons" },
+      { "command": "innerThoughts.refresh", "title": "Inner Thoughts: Refresh" }
+    ],
+    "configuration": {
+      "title": "Inner Thoughts",
+      "properties": {
+        "innerThoughts.command": {
+          "type": "string",
+          "default": "",
+          "description": "Command that runs the Inner Thoughts CLI. Empty: use the one `inner-thoughts hook install --agent cursor` registered in ~/.cursor/mcp.json, else `inner-thoughts` on PATH."
+        },
+        "innerThoughts.includePending": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also count recommendations you have not approved yet as lessons."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "@inner-thoughts/core": "workspace:*",
+    "@inner-thoughts/redaction": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.90.0",
+    "esbuild": "^0.24.0"
+  }
+}
