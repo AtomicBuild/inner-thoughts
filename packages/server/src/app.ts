@@ -49,6 +49,9 @@ export function createApp(opts: ServerOptions): { app: Hono; worker: WorkerHandl
     const cfg = loadConfig();
     if (body.consent !== undefined) {
       if (typeof body.consent !== 'boolean') return c.json({ error: 'Consent must be true or false.' }, 400);
+      // Turning consent off cancels queued analyses; turning it on keeps the
+      // queue `init` prepared for that moment.
+      if (cfg.consent.externalAnalysis && !body.consent) store.cancelPendingJobs('analyze');
       cfg.consent.externalAnalysis = body.consent;
     }
     if (body.excludedRepositories !== undefined) {

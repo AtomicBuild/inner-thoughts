@@ -2,6 +2,9 @@ node_modules/
 dist/
 .env
 *.db
+*.tsbuildinfo
+# pnpm workspace: pnpm-lock.yaml is the only lockfile
+package-lock.json
 packages/cli/*.tgz
 packages/cli/web/
 packages/cli/LICENSE
