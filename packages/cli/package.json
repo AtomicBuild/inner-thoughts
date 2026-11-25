@@ -1,27 +1,48 @@
 {
   "name": "inner-thoughts",
   "version": "0.0.1",
-  "type": "module",
-  "main": "./src/index.ts",
-  "types": "./src/index.ts",
-  "exports": {
-    ".": "./src/index.ts"
-  },
-  "scripts": {
-    "build": "tsc -b",
-    "bundle": "node bundle.mjs"
-  },
-  "description": "Engineering journal generated from your Claude Code sessions. Local-first.",
+  "description": "Engineering journal generated from your Claude Code and Codex sessions: what went well, where you lost time, and the lessons to keep. Local-first.",
+  "keywords": [
+    "claude-code",
+    "codex",
+    "ai-agents",
+    "coding-agents",
+    "developer-journal",
+    "retrospective",
+    "prompting",
+    "cli",
+    "local-first"
+  ],
+  "author": "Leandro Queiroz",
   "license": "MIT",
+  "homepage": "https://github.com/AtomicBuild/inner-thoughts#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AtomicBuild/inner-thoughts.git",
+    "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/AtomicBuild/inner-thoughts/issues"
+  },
+  "type": "module",
   "bin": {
     "inner-thoughts": "./dist/inner-thoughts.js"
   },
   "files": [
     "dist",
-    "web"
+    "web",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "engines": {
     "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "bundle": "node bundle.mjs",
+    "prepack": "pnpm --filter @inner-thoughts/web build && node bundle.mjs"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.0.3"
   },
   "devDependencies": {
     "@inner-thoughts/adapter-claude-code": "workspace:*",
@@ -33,8 +54,5 @@
     "@inner-thoughts/store": "workspace:*",
     "commander": "^15.0.0",
     "esbuild": "^0.24.0"
-  },
-  "dependencies": {
-    "better-sqlite3": "^13.0.3"
   }
 }

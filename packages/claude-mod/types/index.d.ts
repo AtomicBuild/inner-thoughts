@@ -99,8 +99,12 @@ declare module 'claude-code' {
       overview: Shaped<Overview | null>;
       // Which repositories the /inner pane shows: the session's, or every one.
       overviewScope: 'repo' | 'all';
-      // Whether the /inner review card shows the reason behind the recommendation.
-      isWhyShown: boolean;
+      // The Learning Inbox cards (/inner) whose lesson is expanded to show the
+      // reason behind the recommendation.
+      expandedIds: string[];
+      // Whether the Learning Inbox lists every recommendation instead of the
+      // first three (focus view).
+      isInboxExpanded: boolean;
     };
   }
 }

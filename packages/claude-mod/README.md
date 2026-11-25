@@ -21,17 +21,19 @@ What it does:
   prompt (with a note that it was drafted without looking at the code), **Put
   in prompt box** lets you edit it first. A vote for "about the same" uses B.
   Two tool-less completions, so a few cents per comparison.
-- **`/inner`** opens the journal as a pane, so the day-to-day never needs the
-  web UI. It is a triage view, not a report: one recommendation at a time with
-  **Approve** (`a`), **Reject** (`r`), **Later** (`l`, back of the queue) and
-  **Why?** (`w`, the reason behind it); approving reloads the lessons, so the
-  band and the next turn already use it. Below it, the week in three lines
-  (sessions with trend, top friction, a sparkline of friction per week) and
-  the latest sessions one line each, with **Open** for the full conversation
-  in the browser (needs `inner-thoughts open` running). A scope toggle shows
-  this repository or all of them. The band says how many are waiting, with a
-  **Review** button. Data comes from `inner-thoughts overview --json`;
-  verdicts go through `inner-thoughts review <id> approve|reject`.
+- **`/inner`** opens the **Learning Inbox** pane, so the day-to-day never
+  needs the web UI. It is a triage view, not a report: a focus view of three
+  recommendations, each with **Approve**, **Reject**, **Skip** (back of the
+  queue, so the next hidden one comes in) and **Expand lesson** (the reason
+  behind it). The hotkeys `a`, `r`, `s` and `e` act on the first card.
+  **Show all** lists every recommendation, **Show fewer** goes back to three.
+  Approving reloads the lessons, so the band and the next turn already use it. Below it, one sentence on the week
+  and **Open dashboard**, which opens the web UI (needs `inner-thoughts open`
+  running) for trends, friction by root cause and full conversations. A scope
+  toggle shows this repository or all of them. The band says how many are
+  waiting, with a **Review** button. Data comes from
+  `inner-thoughts overview --json`; verdicts go through
+  `inner-thoughts review <id> approve|reject`.
 - **`/inner-lessons`** reloads the lessons, answers with a short summary
   (how many, from how many sessions, how many per kind) and opens the
   **Inner Thoughts · lessons** pane: one card per lesson, grouped by kind, so a

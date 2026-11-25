@@ -10,21 +10,24 @@
 //    lessons side marks those recommendations as useful in the journal. The
 //    picked answer can then be handed to the agent as a prompt, so the plan
 //    is not copied by hand.
-// 3. `/inner` opens the journal itself as a pane: the recommendations waiting
-//    for a verdict (approve or reject right there), how the week is going, and
-//    the latest journal entries. The developer never has to open the web UI
-//    for the day-to-day; the UI stays for reading full conversations.
+// 3. `/inner` opens the Learning Inbox pane: the recommendations waiting for a
+//    verdict, three at a time (approve or reject right there), and one line on
+//    the week. The developer never has to open the web UI for the day-to-day;
+//    the UI stays for trends and full conversations.
 //
 // Nothing here writes into the repository. Token cost: the band and the
 // injection cost nothing extra; /inner-compare is two tool-less completions.
 import { atom, read, update } from 'claude-code';
 import type { EngineInterface, PluginOptions, Register } from 'claude-code';
 
-import type { Answer, Compare, Lesson, Lessons, Overview, PendingRecommendation, RecentEntry } from '../types';
+import type { Answer, Compare, Lesson, Lessons, Overview, PendingRecommendation } from '../types';
 
 const PANE = 'inner-compare';
 const LESSONS_PANE = 'inner-lessons';
 const OVERVIEW_PANE = 'inner';
+const INBOX_TITLE = 'Learning Inbox';
+// The inbox shows this many recommendations until the developer expands it.
+const FOCUS_COUNT = 3;
 const WEB_URL = 'http://127.0.0.1:4747';
 const SECTION_ID = 'inner-thoughts:lessons';
 
@@ -33,7 +36,8 @@ const compareAtom = atom({ plugin: 'inner-thoughts', key: 'compare' } as const, 
 const isBandHidden = atom({ plugin: 'inner-thoughts', key: 'isBandHidden' } as const, false);
 const overviewAtom = atom({ plugin: 'inner-thoughts', key: 'overview' } as const, null, { shape: 'overview-1' });
 const scopeAtom = atom({ plugin: 'inner-thoughts', key: 'overviewScope' } as const, 'repo');
-const whyAtom = atom({ plugin: 'inner-thoughts', key: 'isWhyShown' } as const, false);
+const expandedIdsAtom = atom({ plugin: 'inner-thoughts', key: 'expandedIds' } as const, [] as string[]);
+const inboxExpandedAtom = atom({ plugin: 'inner-thoughts', key: 'isInboxExpanded' } as const, false);
 
 // Same base for both answers of a comparison, so the lessons are the only
 // difference between the two columns.
@@ -234,13 +238,6 @@ function repoName(p: string | null): string {
   return p?.split('/').filter(Boolean).pop() ?? '';
 }
 
-// One character per week: "▁▂▇▅▂▁▂▄".
-function sparkline(values: number[]): string {
-  const glyphs = '▁▂▃▄▅▆▇█';
-  const max = Math.max(1, ...values);
-  return values.map((v) => glyphs[Math.min(7, Math.round((v / max) * 7))]).join('');
-}
-
 async function recordVote($: Engine, cwd: string, options: PluginOptions, c: Compare, winner: 'baseline' | 'lessons' | 'same'): Promise<string> {
   const run = await cli($, cwd, options);
   const argv = [...run.argv, 'compare-vote'];
@@ -288,16 +285,36 @@ function tokens(a: Answer): string {
   return `${a.inputTokens + a.outputTokens} tokens · ${a.seconds}s`;
 }
 
+// The session's project root, read fresh. The desktop app starts a session in
+// a spare folder (~/.claude/spares/spare-…) and moves it into the project
+// afterwards, so the cwd seen at session.start can be a throwaway directory
+// with no sessions in the journal.
+async function sessionRoot($: Engine, fallback: string): Promise<string> {
+  try {
+    return (await $.session.root()) || fallback;
+  } catch {
+    return fallback; // engine without session.root()
+  }
+}
+
+async function loadAll($: Engine, dir: string, options: PluginOptions): Promise<void> {
+  const scope = await read($, scopeAtom);
+  const [loaded, overview] = await Promise.all([loadLessons($, dir, options), loadOverview($, dir, options, scope)]);
+  await update($, lessonsAtom, () => loaded);
+  await update($, overviewAtom, () => overview);
+}
+
 // ---------------------------------------------------------------- register
 
 export const register: Register = (on, options) => {
   let cwd = '';
+  let loadedFor = ''; // the directory the lessons and the overview were loaded for
 
   on('session.start', async ($, e, next) => {
-    cwd = e.cwd;
+    cwd = await sessionRoot($, e.cwd);
     await $.command.register({
       name: 'inner',
-      description: 'Open your Inner Thoughts journal as a pane: recommendations to review, the week, recent sessions',
+      description: 'Open your Learning Inbox: Inner Thoughts recommendations to review and the week in one line',
     });
     await $.command.register({
       name: 'inner-lessons',
@@ -308,15 +325,19 @@ export const register: Register = (on, options) => {
       description: 'Answer a prompt with and without your Inner Thoughts lessons, side by side',
       argumentHint: 'prompt',
     });
-    const scope = await read($, scopeAtom);
-    const [loaded, overview] = await Promise.all([loadLessons($, cwd, options), loadOverview($, cwd, options, scope)]);
-    await update($, lessonsAtom, () => loaded);
-    await update($, overviewAtom, () => overview);
+    loadedFor = cwd;
+    await loadAll($, cwd, options);
     return next(e);
   });
 
   // The lessons ride every request as the last section of the system prompt.
+  // When the session moved since they were loaded, load them for the new place.
   on('prompt.compose', async ($, e, next) => {
+    cwd = await sessionRoot($, cwd);
+    if (cwd !== loadedFor) {
+      loadedFor = cwd;
+      await loadAll($, cwd, options);
+    }
     const { sections } = await next(e);
     const lessons = await read($, lessonsAtom);
     if (!lessons || lessons.items.length === 0) return { sections };
@@ -325,12 +346,12 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: 'inner' }, async ($) => {
     const scope = await read($, scopeAtom);
-    const o = await loadOverview($, cwd, options, scope);
+    const o = await loadOverview($, (cwd = await sessionRoot($, cwd)), options, scope);
     await update($, overviewAtom, () => o);
-    const placed = await $.ui.open({ id: OVERVIEW_PANE, title: 'Inner Thoughts', focus: true });
+    const placed = await $.ui.open({ id: OVERVIEW_PANE, title: INBOX_TITLE, focus: true });
     if (o.error) return { text: `Inner Thoughts: could not read the journal (${o.error}).` };
     const n = o.pending.length;
-    const where = placed.isPlaced ? 'Review them in the Inner Thoughts pane.' : 'Run /inner again to open the pane.';
+    const where = placed.isPlaced ? 'Review them in the Learning Inbox.' : 'Run /inner again to open the Learning Inbox.';
     return {
       text:
         `Inner Thoughts: ${o.totals.sessions} session${o.totals.sessions === 1 ? '' : 's'} in ${scope === 'all' ? 'all repositories' : repoName(o.repository)}, ` +
@@ -339,7 +360,7 @@ export const register: Register = (on, options) => {
   });
 
   on('command.run', { command: 'inner-lessons' }, async ($) => {
-    const loaded = await loadLessons($, cwd, options);
+    const loaded = await loadLessons($, (cwd = await sessionRoot($, cwd)), options);
     await update($, lessonsAtom, () => loaded);
     await update($, isBandHidden, () => false);
     if (loaded.error) return { text: `Inner Thoughts: could not read lessons (${loaded.error}).` };
@@ -427,7 +448,7 @@ export const register: Register = (on, options) => {
           {toReview > 0 ? ` · ${toReview} to review` : ''}
         </Text>
         {toReview > 0 && (
-          <Button key="review" label="Review" onPress={() => $.ui.open({ id: OVERVIEW_PANE, title: 'Inner Thoughts', focus: true })} />
+          <Button key="review" label="Review" onPress={() => $.ui.open({ id: OVERVIEW_PANE, title: INBOX_TITLE, focus: true })} />
         )}
         {items.length > 0 && (
           <Button key="list" label="Show list" onPress={() => $.ui.open({ id: LESSONS_PANE, title: 'Inner Thoughts · lessons', focus: true })} />
@@ -437,19 +458,21 @@ export const register: Register = (on, options) => {
     );
   });
 
-  // The journal pane (/inner). Little text on screen: one recommendation at a
-  // time to approve or reject (the reason behind a button), the week in a few
-  // lines with a sparkline, the latest sessions as one line each.
+  // The Learning Inbox (/inner): triage, nothing else. A focus view of three
+  // recommendations to approve, reject or skip (each lesson expands to show
+  // the reason), a button to list them all, one sentence on the week, a
+  // button to the web dashboard for the trends.
   on('ui.render', { component: 'Pane', requestId: OVERVIEW_PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e);
     const o = await read($, overviewAtom);
     const scope = await read($, scopeAtom);
-    const isWhyShown = await read($, whyAtom);
+    const expandedIds = await read($, expandedIdsAtom);
+    const isInboxExpanded = await read($, inboxExpandedAtom);
 
     const head = (title: string, meta: string | null) => (
       <Box flexDirection="column">
         <Text dimColor mono size="footnote">
-          Inner Thoughts
+          Inner Thoughts / {INBOX_TITLE}
         </Text>
         <Text weight="bold" size="title" wrap="wrap">
           {title}
@@ -465,7 +488,7 @@ export const register: Register = (on, options) => {
     const setScope = (next: 'repo' | 'all') => async () => {
       if (next === scope) return;
       await update($, scopeAtom, () => next);
-      const fresh = await loadOverview($, cwd, options, next);
+      const fresh = await loadOverview($, (cwd = await sessionRoot($, cwd)), options, next);
       await update($, overviewAtom, () => fresh);
     };
     const scopeBar = (
@@ -478,7 +501,7 @@ export const register: Register = (on, options) => {
           plain
           dimColor
           onPress={async () => {
-            const fresh = await loadOverview($, cwd, options, scope);
+            const fresh = await loadOverview($, (cwd = await sessionRoot($, cwd)), options, scope);
             await update($, overviewAtom, () => fresh);
           }}
         />
@@ -528,109 +551,112 @@ export const register: Register = (on, options) => {
             }
           : cur,
       );
-      const err = await review($, cwd, options, r.id, v);
+      const err = await review($, (cwd = await sessionRoot($, cwd)), options, r.id, v);
       if (err) {
         $.ui.toast(`Inner Thoughts: could not save the verdict (${err})`);
-        const fresh = await loadOverview($, cwd, options, scope);
+        const fresh = await loadOverview($, (cwd = await sessionRoot($, cwd)), options, scope);
         await update($, overviewAtom, () => fresh);
         return;
       }
       $.ui.toast(v === 'approve' ? 'Inner Thoughts: approved · applies from the next turn' : 'Inner Thoughts: rejected');
-      const [lessons, fresh] = await Promise.all([loadLessons($, cwd, options), loadOverview($, cwd, options, scope)]);
+      const [lessons, fresh] = await Promise.all([loadLessons($, (cwd = await sessionRoot($, cwd)), options), loadOverview($, (cwd = await sessionRoot($, cwd)), options, scope)]);
       await update($, lessonsAtom, () => lessons);
       await update($, overviewAtom, () => fresh);
     };
-    // "Later" sends the card to the back of the queue; nothing is saved.
-    const later = (r: PendingRecommendation) => async () => {
+    // "Skip" sends the card to the back of the queue, so the next hidden one
+    // comes into view; nothing is saved.
+    const skip = (r: PendingRecommendation) => async () => {
       await update($, overviewAtom, (cur) => (cur ? { ...cur, pending: [...cur.pending.filter((x) => x.id !== r.id), r] } : cur));
     };
+    const toggleLesson = (r: PendingRecommendation) => () =>
+      update($, expandedIdsAtom, (ids) => (ids.includes(r.id) ? ids.filter((x) => x !== r.id) : [...ids, r.id]));
 
-    const current = o.pending[0];
-    const reviewCard = current && (
-      <Box flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1} gap={1}>
-        <Box flexDirection="column">
-          <Text dimColor size="footnote" wrap="truncate-end">
-            {typeLabel(current.assetType)} · {current.title ?? `session ${short(current.sessionId)}`} · {current.startedAt.slice(0, 10)}
-            {scope === 'all' && current.repository ? ` · ${repoName(current.repository)}` : ''}
-            {n > 1 ? ` · 1 of ${n}` : ''}
-          </Text>
-          <Text wrap="wrap">{current.proposedAction}</Text>
-          {isWhyShown && current.learning && (
-            <Text dimColor wrap="wrap">
-              {current.learning}
+    // Focus view: the first three; expanded: every one. Hotkeys go to the
+    // first card only (two Buttons on one hotkey clash).
+    const visible = isInboxExpanded ? o.pending : o.pending.slice(0, FOCUS_COUNT);
+    const hasHidden = visible.length < n;
+    const reviewCard = (r: PendingRecommendation, index: number) => {
+      const isFirst = index === 0;
+      const isLessonExpanded = expandedIds.includes(r.id);
+      return (
+        <Box key={r.id} flexDirection="column" borderStyle="round" borderColor={isFirst ? 'warning' : undefined} borderDimColor={!isFirst} paddingX={1} gap={1}>
+          <Box flexDirection="column">
+            <Text dimColor size="footnote" wrap="truncate-end">
+              {typeLabel(r.assetType)} · {r.title ?? `session ${short(r.sessionId)}`} · {r.startedAt.slice(0, 10)}
+              {scope === 'all' && r.repository ? ` · ${repoName(r.repository)}` : ''}
             </Text>
-          )}
+            <Text wrap="wrap">{r.proposedAction}</Text>
+            {isLessonExpanded && r.learning && (
+              <Text dimColor wrap="wrap">
+                {r.learning}
+              </Text>
+            )}
+          </Box>
+          <Box flexDirection="row" gap={1}>
+            <Button key={`approve-${r.id}`} label="Approve" hotkey={isFirst ? 'a' : undefined} onPress={verdict(r, 'approve')} />
+            <Button key={`reject-${r.id}`} label="Reject" hotkey={isFirst ? 'r' : undefined} dimColor onPress={verdict(r, 'reject')} />
+            {hasHidden && <Button key={`skip-${r.id}`} label="Skip" hotkey={isFirst ? 's' : undefined} plain dimColor onPress={skip(r)} />}
+            {r.learning && (
+              <Button
+                key={`expand-${r.id}`}
+                label={isLessonExpanded ? 'Collapse lesson' : 'Expand lesson'}
+                hotkey={isFirst ? 'e' : undefined}
+                plain
+                dimColor
+                onPress={toggleLesson(r)}
+              />
+            )}
+          </Box>
         </Box>
-        <Box flexDirection="row" gap={1}>
-          <Button key={`approve-${current.id}`} label="Approve" hotkey="a" onPress={verdict(current, 'approve')} />
-          <Button key={`reject-${current.id}`} label="Reject" hotkey="r" dimColor onPress={verdict(current, 'reject')} />
-          {n > 1 && <Button key={`later-${current.id}`} label="Later" hotkey="l" plain dimColor onPress={later(current)} />}
-          {current.learning && (
-            <Button key="why" label={isWhyShown ? 'Hide why' : 'Why?'} hotkey="w" plain dimColor onPress={() => update($, whyAtom, (v) => !v)} />
-          )}
-        </Box>
-      </Box>
-    );
-
-    const top = o.week.top.slice(0, 3);
-    const weekLine = top.length === 0 ? 'no friction recorded' : top.map((f) => `${f.category.replace(/-/g, ' ')} ${f.count}`).join(' · ');
-    const trend = o.week.previousSessions === 0 ? '' : o.week.sessions > o.week.previousSessions ? ' ↑' : o.week.sessions < o.week.previousSessions ? ' ↓' : '';
-
-    const recentRow = (r: RecentEntry) => (
-      <Box key={r.sessionId} flexDirection="row" gap={1} alignItems="center">
-        <Text dimColor mono size="footnote">
-          {r.startedAt.slice(5, 10)}
+      );
+    };
+    const inboxToggle = n > FOCUS_COUNT && (
+      <Box flexDirection="row" gap={1} alignItems="center">
+        <Text dimColor size="footnote">
+          {isInboxExpanded ? `Showing all ${n}` : `Showing ${visible.length} of ${n}`}
         </Text>
-        <Text wrap="truncate-end">{r.title ?? r.task}</Text>
-        {r.pending > 0 && (
-          <Text dimColor size="footnote">
-            {r.pending} to review
-          </Text>
-        )}
-        <Button
-          key={`open-${r.sessionId}`}
-          label="Open"
-          plain
-          dimColor
-          onPress={async () => {
-            const ok = await openInBrowser($, `${WEB_URL}/#/session/${r.sessionId}`);
-            $.ui.toast(ok ? 'Inner Thoughts: opened in the browser (needs inner-thoughts open running)' : 'Inner Thoughts: could not open the browser');
-          }}
-        />
+        <Button key="inbox-toggle" label={isInboxExpanded ? 'Show fewer' : `Show all ${n}`} plain dimColor onPress={() => update($, inboxExpandedAtom, (v) => !v)} />
       </Box>
     );
+
+    // One sentence of context; the trends live in the web dashboard.
+    const top = o.week.top[0];
+    const prev = o.week.previousSessions;
+    const trend = prev === 0 ? '' : o.week.sessions > prev ? `, up from ${prev}` : o.week.sessions < prev ? `, down from ${prev}` : ', same as last week';
+    const weekLine =
+      `This week: ${o.week.sessions} session${o.week.sessions === 1 ? '' : 's'}${trend}` +
+      (top ? `. Most friction: ${top.category.replace(/-/g, ' ')} (${top.count}, mostly ${top.rootCause}).` : '. No friction recorded.');
 
     return (
       <Box flexDirection="column" gap={1} paddingX={1} paddingY={1}>
         {head(title, meta)}
         {scopeBar}
-        {reviewCard ?? (
+        {n === 0 ? (
           <Text dimColor wrap="wrap">
             New recommendations appear here after a session is analyzed.
           </Text>
+        ) : (
+          <Box flexDirection="column" gap={1}>
+            {visible.map(reviewCard)}
+            {inboxToggle}
+          </Box>
         )}
-
-        <Box flexDirection="column">
-          <Text weight="semibold">
-            This week <Text dimColor>· {o.week.sessions} session{o.week.sessions === 1 ? '' : 's'}{trend}</Text>
+        <Text dimColor wrap="wrap">
+          {weekLine}
+        </Text>
+        <Box flexDirection="row" gap={1}>
+          <Button
+            key="dashboard"
+            label="Open dashboard"
+            dimColor
+            onPress={async () => {
+              const ok = await openInBrowser($, `${WEB_URL}/#/`);
+              $.ui.toast(ok ? 'Inner Thoughts: dashboard opened in the browser (needs inner-thoughts open running)' : 'Inner Thoughts: could not open the browser');
+            }}
+          />
+          <Text dimColor size="footnote">
+            trends, friction by root cause, full conversations
           </Text>
-          <Text dimColor wrap="truncate-end">
-            {weekLine}
-          </Text>
-          {o.weeks.length > 1 && (
-            <Text mono wrap="truncate-end">
-              {sparkline(o.weeks.map((w) => w.friction))} <Text dimColor size="footnote">friction, {o.weeks.length} weeks</Text>
-            </Text>
-          )}
-        </Box>
-
-        <Box flexDirection="column">
-          <Text weight="semibold">Recent sessions</Text>
-          {o.recent.length === 0 ? (
-            <Text dimColor>None analyzed yet.</Text>
-          ) : (
-            o.recent.map(recentRow)
-          )}
         </Box>
       </Box>
     );
@@ -688,7 +714,7 @@ export const register: Register = (on, options) => {
     // Copy rule puts the asset (a CLAUDE.md rule, a checklist...) on the
     // clipboard; Done records that it was put in place. Both go through the CLI.
     const copyRule = (l: Lesson) => async (press: { surface: 'terminal' | 'desktop' | 'vscode' | 'mobile' }) => {
-      const a = await asset($, cwd, options, l.id);
+      const a = await asset($, (cwd = await sessionRoot($, cwd)), options, l.id);
       if ('error' in a) {
         $.ui.toast(`Inner Thoughts: could not build the rule (${a.error})`);
         return;
@@ -698,7 +724,7 @@ export const register: Register = (on, options) => {
     };
     const markDone = (l: Lesson) => async () => {
       const done = l.feedback === 'completed';
-      const err = await feedback($, cwd, options, l.id, done ? 'none' : 'completed');
+      const err = await feedback($, (cwd = await sessionRoot($, cwd)), options, l.id, done ? 'none' : 'completed');
       if (err) {
         $.ui.toast(`Inner Thoughts: could not save (${err})`);
         return;
@@ -831,7 +857,7 @@ export const register: Register = (on, options) => {
 
     const vote = (winner: 'baseline' | 'lessons' | 'same') => async () => {
       await update($, compareAtom, (cur) => (cur ? { ...cur, vote: winner } : cur));
-      const outcome = await recordVote($, cwd, options, c, winner);
+      const outcome = await recordVote($, (cwd = await sessionRoot($, cwd)), options, c, winner);
       $.ui.toast(`Inner Thoughts: ${outcome}`);
     };
 

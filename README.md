@@ -19,8 +19,11 @@ logged in `~/.inner-thoughts/outbound/`.
 ## Install
 
 ```bash
-npx inner-thoughts init
+npm install -g inner-thoughts
+inner-thoughts init
 ```
+
+The user guide published to npm is [packages/cli/README.md](packages/cli/README.md).
 
 `init` creates `~/.inner-thoughts/`, shows the `SessionEnd` hook it wants to add
 to `~/.claude/settings.json` and asks before writing it (a backup is kept),

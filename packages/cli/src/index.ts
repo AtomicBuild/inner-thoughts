@@ -17,10 +17,13 @@ import { buildOverview, weeklyReflection } from '@inner-thoughts/server';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIST = [path.resolve(HERE, '../../web/dist'), path.resolve(HERE, '../web')].find((p) => fs.existsSync(p)) ?? path.resolve(HERE, '../web');
 
+// package.json sits one level up both from src/ (dev) and from dist/ (packed).
+const VERSION = (JSON.parse(fs.readFileSync(path.resolve(HERE, '../package.json'), 'utf8')) as { version: string }).version;
+
 const program = new Command()
   .name('inner-thoughts')
   .description('Engineering journal built from your coding-agent sessions. Local only.')
-  .version('0.0.1');
+  .version(VERSION);
 
 program
   .command('ingest')

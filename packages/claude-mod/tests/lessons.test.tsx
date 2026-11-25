@@ -35,7 +35,7 @@ const OVERVIEW = {
   scope: 'repo',
   generatedAt: '2026-11-13T00:00:00.000Z',
   lessonsInPlay: 2,
-  totals: { sessions: 9, analyzed: 7, approved: 2, pending: 2, rejected: 0 },
+  totals: { sessions: 9, analyzed: 7, approved: 2, pending: 5, rejected: 0 },
   pending: [
     {
       id: 'rec-9',
@@ -56,6 +56,36 @@ const OVERVIEW = {
       title: 'Mod rollout',
       repository: '/repo',
       startedAt: '2026-11-16T10:00:00.000Z',
+    },
+    {
+      id: 'rec-11',
+      assetType: 'project_rule',
+      proposedAction: 'Pin the Node version with Volta before running native builds.',
+      learning: 'The default Node crashed on better-sqlite3.',
+      sessionId: 'dd1e2f3a-0000-0000-0000-000000000000',
+      title: 'Native deps',
+      repository: '/repo',
+      startedAt: '2026-11-17T10:00:00.000Z',
+    },
+    {
+      id: 'rec-12',
+      assetType: 'checklist',
+      proposedAction: 'Close every browser tab you opened before ending the turn.',
+      learning: 'Tabs piled up across sessions.',
+      sessionId: 'dd1e2f3a-0000-0000-0000-000000000000',
+      title: 'Native deps',
+      repository: '/repo',
+      startedAt: '2026-11-17T10:00:00.000Z',
+    },
+    {
+      id: 'rec-13',
+      assetType: 'personal_guideline',
+      proposedAction: 'Name the exact commands when asking for a demo script.',
+      learning: 'A generic scope needed two rewrites.',
+      sessionId: 'ee4f5a6b-0000-0000-0000-000000000000',
+      title: 'Demo script',
+      repository: '/repo',
+      startedAt: '2026-11-18T10:00:00.000Z',
     },
   ],
   week: {
@@ -145,7 +175,7 @@ test('the lessons ride the system prompt and the band says so', async ($, on) =>
     const ui = await $.ui.mount({ ...BAND, surface });
     const line = await ui.find({ type: 'Text', text: /lessons from/ });
     expect(line?.text).toContain('2 lessons from 1 past session');
-    expect(line?.text).toContain('2 to review'); // the overview's pending count rides the band
+    expect(line?.text).toContain('5 to review'); // the overview's pending count rides the band
     expect(await ui.find({ type: 'Button', text: 'Review' })).toBeDefined();
     expect(await ui.find({ type: 'Text', text: /docker rm/ })).toBeUndefined(); // the list lives in the pane, not the band
     await ui.unmount();
@@ -345,7 +375,7 @@ const OVERVIEW_PANE = {
   component: 'Pane',
   requestId: 'inner',
   props: {
-    title: 'Inner Thoughts',
+    title: 'Learning Inbox',
     isFocused: false,
     bodyColumns: 100,
     placement: 'dock',
@@ -354,9 +384,13 @@ const OVERVIEW_PANE = {
   },
 } as const;
 
-test('/inner opens the journal pane: verdicts first, then the week, then recent sessions', async ($, on) => {
+test('/inner opens the Learning Inbox: three recommendations in focus, one line on the week', async ($, on) => {
   engine(on, JSON.stringify(LESSONS));
-  on('ui.open', () => ({ value: { isPlaced: true } }));
+  const opened: string[] = [];
+  on('ui.open', (_, e) => {
+    opened.push(e.title ?? '');
+    return { value: { isPlaced: true } };
+  });
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true });
 
   const { text } = await $.command.run({
@@ -365,40 +399,60 @@ test('/inner opens the journal pane: verdicts first, then the week, then recent 
     origin: { kind: 'composer' },
     presentation: { isFullscreen: false, columns: 120 },
   });
+  expect(opened).toEqual(['Learning Inbox']);
   expect(text).toContain('9 sessions in repo');
-  expect(text).toContain('2 lessons in play, 2 recommendations to review');
+  expect(text).toContain('2 lessons in play, 5 recommendations to review');
+  expect(text).toContain('Learning Inbox');
   expect(text).not.toContain('second repository'); // the cards live in the pane
 
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...OVERVIEW_PANE, surface });
-    expect((await ui.find({ type: 'Text', text: /^2 to review$/ }))?.text).toBe('2 to review');
-    // One recommendation at a time, its reason behind a button.
+    expect((await ui.find({ type: 'Text', text: /^5 to review$/ }))?.text).toBe('5 to review');
+    // Focus view: the first three, the rest behind "Show all".
     expect((await ui.find({ type: 'Text', text: /second repository/ }))?.text).toContain('Run the mod from a second repository');
-    expect(await ui.find({ type: 'Text', text: /settings\.json/ })).toBeUndefined();
+    expect((await ui.find({ type: 'Text', text: /settings\.json/ }))?.text).toContain('settings.json');
+    expect((await ui.find({ type: 'Text', text: /Pin the Node version/ }))?.text).toContain('Volta');
+    expect(await ui.find({ type: 'Text', text: /browser tab/ })).toBeUndefined();
+    expect(await ui.find({ type: 'Text', text: /demo script/ })).toBeUndefined();
+    expect((await ui.find({ type: 'Text', text: /Showing 3 of 5/ }))?.text).toContain('Showing 3 of 5');
+    expect(await ui.find({ type: 'Button', text: 'Show all 5' })).toBeDefined();
+    // The reasons stay collapsed; each card has its own controls.
     expect(await ui.find({ type: 'Text', text: /Same-repo testing/ })).toBeUndefined();
-    expect(await ui.find({ type: 'Button', text: 'Approve' })).toBeDefined();
-    expect(await ui.find({ type: 'Button', text: 'Later' })).toBeDefined();
-    expect((await ui.find({ type: 'Text', text: /debug loop 3/ }))?.text).toContain('debug loop 3');
-    expect((await ui.find({ type: 'Text', text: /Mod rollout/ }))?.text).toContain('Mod rollout');
-    expect(await ui.find({ type: 'Text', text: /Validate from a second cwd/ })).toBeUndefined(); // one line per session
-    expect(await ui.find({ type: 'Button', text: 'Open' })).toBeDefined();
+    expect(await ui.find({ type: 'Button', key: 'approve-rec-11' })).toBeDefined();
+    expect(await ui.find({ type: 'Button', text: 'Skip' })).toBeDefined();
+    expect(await ui.find({ type: 'Button', text: 'Later' })).toBeUndefined();
+    expect(await ui.find({ type: 'Button', text: 'Expand lesson' })).toBeDefined();
+    expect(await ui.find({ type: 'Button', text: 'Why?' })).toBeUndefined();
+    expect((await ui.find({ type: 'Text', text: /This week: 7 sessions, up from 2/ }))?.text).toContain('Most friction: debug loop (3, mostly agent)');
+    expect(await ui.find({ type: 'Text', text: /Validate from a second cwd/ })).toBeUndefined(); // no session list in the pane
+    expect(await ui.find({ type: 'Button', text: 'Open dashboard' })).toBeDefined();
     await ui.unmount();
   }
 });
 
-test('Why? shows the reason and Later moves the card to the back of the queue', async ($, on) => {
+test('Expand lesson shows one reason, Skip brings a hidden card in, Show all lists every one', async ($, on) => {
   engine(on, JSON.stringify(LESSONS));
   on('ui.open', () => ({ value: { isPlaced: true } }));
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true });
   await $.command.run({ command: 'inner', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } });
 
   const ui = await $.ui.mount({ ...OVERVIEW_PANE, surface: 'desktop' });
-  await ui.press({ key: 'why' });
+  await ui.press({ key: 'expand-rec-9' });
   expect((await ui.find({ type: 'Text', text: /Same-repo testing/ }))?.text).toContain('Same-repo testing');
-  await ui.press({ key: 'later-rec-9' });
-  expect((await ui.find({ type: 'Text', text: /settings\.json/ }))?.text).toContain('settings.json');
+  expect(await ui.find({ type: 'Text', text: /edited twice/ })).toBeUndefined(); // only that card's lesson
+  expect(await ui.find({ type: 'Button', text: 'Collapse lesson' })).toBeDefined();
+
+  await ui.press({ key: 'skip-rec-9' });
   expect(await ui.find({ type: 'Text', text: /second repository/ })).toBeUndefined();
+  expect((await ui.find({ type: 'Text', text: /browser tab/ }))?.text).toContain('Close every browser tab');
   expect(calls.some((c) => c[1] === 'review')).toBe(false); // nothing saved
+
+  await ui.press({ key: 'inbox-toggle' });
+  expect((await ui.find({ type: 'Text', text: /second repository/ }))?.text).toContain('second repository');
+  expect((await ui.find({ type: 'Text', text: /demo script/ }))?.text).toContain('demo script');
+  expect((await ui.find({ type: 'Text', text: /Showing all 5/ }))?.text).toContain('Showing all 5');
+  expect(await ui.find({ type: 'Button', text: 'Skip' })).toBeUndefined(); // nothing left to bring in
+  expect(await ui.find({ type: 'Button', text: 'Show fewer' })).toBeDefined();
   await ui.unmount();
 });
 
@@ -447,4 +501,25 @@ test('a lesson card copies its rule and can be marked done', async ($, on) => {
   expect((await ui.find({ type: 'Text', text: /Staging refresh · 2026-10-23 · done/ }))?.text).toContain('done');
   expect(await ui.find({ type: 'Button', text: 'Undo done' })).toBeDefined();
   await ui.unmount();
+});
+
+// The desktop app starts a session in a spare folder and moves it into the
+// project afterwards: the mod must follow the move, not keep the spare folder.
+test('a session that moves from a spare folder into the project loads that project', async ($, on) => {
+  engine(on, JSON.stringify(LESSONS));
+  let root = '/Users/dev/.claude/spares/spare-abc';
+  on('session.root', () => ({ value: root }));
+  await $.session.start({ cwd: root, surface: 'desktop', isInteractive: true });
+  expect(calls.find((c) => c[1] === 'overview')).toContain('/Users/dev/.claude/spares/spare-abc');
+
+  root = '/repo';
+  calls.length = 0;
+  const { sections } = await $.prompt.compose(COMPOSE);
+  expect(calls.find((c) => c[1] === 'lessons')).toContain('/repo');
+  expect(calls.find((c) => c[1] === 'overview')).toContain('/repo');
+  expect(sections.map((s) => s.id)).toEqual(['intro', 'inner-thoughts:lessons']);
+
+  calls.length = 0;
+  await $.prompt.compose(COMPOSE);
+  expect(calls).toEqual([]); // no reload while the session stays put
 });
