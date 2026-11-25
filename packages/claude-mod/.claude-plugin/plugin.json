@@ -1,0 +1,30 @@
+{
+  "name": "inner-thoughts",
+  "version": "0.1.0",
+  "description": "Applies the lessons Inner Thoughts learned from your past sessions to this one, and compares answers with and without them (/inner-compare).",
+  "author": {
+    "name": "Leandro Queiroz"
+  },
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "command": {
+      "title": "Inner Thoughts CLI command",
+      "type": "string",
+      "description": "Command that runs the Inner Thoughts CLI (default: inner-thoughts on PATH; inside the repository, tsx is used).",
+      "default": ""
+    },
+    "includePending": {
+      "title": "Include pending recommendations",
+      "type": "boolean",
+      "description": "Also inject recommendations you have not approved yet.",
+      "default": false
+    },
+    "model": {
+      "title": "Model for /inner-compare",
+      "type": "string",
+      "description": "Model alias used by /inner-compare for both answers.",
+      "default": "sonnet"
+    }
+  }
+}
