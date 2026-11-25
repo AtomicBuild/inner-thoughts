@@ -1,6 +1,7 @@
 export {
   openStore,
   defaultDataDir,
+  recoverAnalysisJobs,
   type Store,
   type SessionSummary,
   type AnalysisBundle,

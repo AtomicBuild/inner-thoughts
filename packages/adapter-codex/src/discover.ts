@@ -24,7 +24,9 @@ function* files(dir: string): Generator<string> {
   }
 }
 
-export function discoverSessions(home = codexHome()): SessionSource[] {
+// `warn` receives problems that should not stop the import, such as a Codex
+// SQLite schema this version does not understand.
+export function discoverSessions(home = codexHome(), warn: (message: string) => void = () => {}): SessionSource[] {
   const sessions = new Map<string, SessionSource>();
   for (const dir of ['sessions', 'archived_sessions']) {
     for (const mainPath of files(path.join(home, dir))) {
@@ -45,7 +47,12 @@ export function discoverSessions(home = codexHome()): SessionSource[] {
       }
     }
   }
-  for (const src of discoverHistory(home)) {
+  let history: SessionSource[] = [];
+  // Codex's databases are an internal format that changes between versions;
+  // keep the rollout sessions found above even if they cannot be read.
+  try { history = discoverHistory(home); }
+  catch (error) { warn(`Codex history database skipped: ${(error as Error).message}`); }
+  for (const src of history) {
     // Preserve complete rollouts where present, and fill in migrated histories.
     if (!sessions.has(src.sessionId)) sessions.set(src.sessionId, src);
   }

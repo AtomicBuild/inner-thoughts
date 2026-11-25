@@ -2,7 +2,7 @@
 // time; only when the developer has consented to external analysis.
 import * as path from 'node:path';
 import { analyzeSession, createRunner } from '@inner-thoughts/analysis';
-import { loadConfig, defaultDataDir, type Store } from '@inner-thoughts/store';
+import { loadConfig, defaultDataDir, recoverAnalysisJobs, type Store } from '@inner-thoughts/store';
 
 export interface WorkerHandle {
   stop(): void;
@@ -18,6 +18,7 @@ export function startWorker(store: Store, log: (m: string) => void, intervalMs =
     if (busy || stopped) return;
     const cfg = loadConfig();
     if (!cfg.consent.externalAnalysis) return;
+    recoverAnalysisJobs(store);
     const job = store.nextJob('analyze');
     if (!job) return;
     busy = true;
