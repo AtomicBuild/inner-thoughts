@@ -11,6 +11,7 @@ import * as readline from 'node:readline/promises';
 import * as fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { ingest } from './ingest.js';
+import { installCursorMod, isCursorModInstalled, serveMcp, sessionStartOutput, uninstallCursorMod } from './cursor-mod.js';
 import { claudeSettingsPath, cursorHookEntry, cursorHooksPath, hookEntry, installCursorHook, installHook, isCursorHookInstalled, isHookInstalled, uninstallCursorHook, uninstallHook } from './hooks.js';
 import { buildOverview, weeklyReflection, integrationStatuses } from '@inner-thoughts/server';
 
@@ -292,11 +293,20 @@ program
   .option('--agent <agent>', 'claude-code | cursor', 'claude-code')
   .action((action: string, opts: { agent: string }) => {
     if (opts.agent === 'cursor') {
-      if (action === 'install') console.log(`installed in ${installCursorHook().path}`);
-      else if (action === 'uninstall') {
+      if (action === 'install') {
+        // The import hook first: it backs up the original hooks.json before the mod edits it.
+        console.log(`installed in ${installCursorHook().path}`);
+        const mod = installCursorMod();
+        console.log(`Cursor mod: sessionStart hook in ${mod.hooks}, MCP server in ${mod.mcp}, commands: ${mod.commands.map((c) => path.basename(c)).join(', ') || 'none written'}`);
+        console.log('Restart Cursor so it loads the MCP server and commands (/inner, /inner-lessons).');
+      } else if (action === 'uninstall') {
         uninstallCursorHook();
+        uninstallCursorMod();
         console.log('removed');
-      } else console.log(`hook ${isCursorHookInstalled() ? 'installed' : 'not installed'} (${cursorHooksPath()})`);
+      } else {
+        console.log(`hook ${isCursorHookInstalled() ? 'installed' : 'not installed'} (${cursorHooksPath()})`);
+        console.log(`mod (lessons hook, MCP server, commands) ${isCursorModInstalled() ? 'installed' : 'not installed'}`);
+      }
       return;
     }
     if (action === 'install') {
@@ -307,6 +317,32 @@ program
       console.log('removed');
     } else console.log(`hook ${isHookInstalled() ? 'installed' : 'not installed'} (${claudeSettingsPath()})`);
   });
+
+// Cursor sessionStart hook: reads the hook input on stdin, prints the lessons
+// for the workspace as JSON. Must never fail or print anything else.
+program
+  .command('cursor-context', { hidden: true })
+  .option('--include-pending', 'also include recommendations not reviewed yet')
+  .action(async (opts: { includePending?: boolean }) => {
+    let input = '';
+    try {
+      process.stdin.setEncoding('utf8');
+      for await (const chunk of process.stdin) input += chunk;
+    } catch { /* no stdin */ }
+    let out = '{}';
+    try {
+      const store = openStore();
+      try { out = sessionStartOutput(store, input, Boolean(opts.includePending)); } finally { store.close(); }
+    } catch { /* keep the session working */ }
+    console.log(out);
+  });
+
+// MCP server (stdio) the Cursor agent calls for the journal: lessons, triage,
+// approve/reject, rule snippets. Installed by `hook install --agent cursor`.
+program
+  .command('mcp', { hidden: true })
+  .description('Run the Inner Thoughts MCP server on stdio')
+  .action(() => serveMcp(openStore()));
 
 program
   .command('integrations')
