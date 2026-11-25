@@ -39,6 +39,34 @@ describe('Codex discovery', () => {
 });
 
 describe('Codex parser', () => {
+  it('keeps unique legacy messages in mixed-format sessions and drops only individual mirrors', () => {
+    const f = fixture([meta(),
+      record('event_msg', { type: 'user_message', message: 'Earlier question' }, 1),
+      message('user', 'New question', 2), record('event_msg', { type: 'user_message', message: 'New question' }, 2),
+      record('event_msg', { type: 'user_message', message: 'New question' }, 8),
+      message('assistant', 'Answer', 9), record('event_msg', { type: 'agent_message', message: 'Answer' }, 9),
+    ]);
+    expect(f.parse().events.map((e) => e.content)).toEqual(['Earlier question', 'New question', 'New question', 'Answer']);
+  });
+
+  it('groups child transcripts, updates parent checkpoints, and retains orphaned children', () => {
+    const f = fixture([meta(), message('user', 'Delegate the fix')]);
+    const childPath = path.join(path.dirname(f.file), 'child.jsonl');
+    const childMeta = record('session_meta', { id: 'child', source: { subagent: { thread_spawn: { parent_thread_id: 's1' } } } });
+    fs.writeFileSync(childPath, [childMeta, message('user', 'Fix the test'), message('assistant', 'Fixed', 3)].map((r) => JSON.stringify(r)).join('\n'));
+    const sources = discoverSessions(f.home);
+    expect(sources).toHaveLength(1);
+    const result = parseSession(sources[0])!;
+    expect(result.events.filter((e) => e.agentId === 'child')).toHaveLength(2);
+    expect(result.events.every((e) => e.sessionId === 's1')).toBe(true);
+    expect(parseSession(sources[0], undefined, () => false)!.events.some((e) => e.agentId === 'child')).toBe(false);
+    fs.appendFileSync(childPath, '\n' + JSON.stringify(message('assistant', 'Verified', 4)));
+    expect(discoverSessions(f.home)[0].fingerprint).not.toBe(sources[0].fingerprint);
+    fs.unlinkSync(f.file);
+    expect(discoverSessions(f.home)).toHaveLength(1);
+    expect(parseSession(discoverSessions(f.home)[0])!.session.id).toBe('child');
+  });
+
   it('normalizes metadata, messages, function/custom calls and errors; drops internal reasoning and duplicate records', () => {
     const call = record('response_item', { type: 'function_call', name: 'exec_command', call_id: 'c1', arguments: '{"cmd":"pnpm test"}' }, 3);
     const f = fixture([

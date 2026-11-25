@@ -2,7 +2,7 @@
 import { Command, Option } from 'commander';
 import * as path from 'node:path';
 import { openStore, defaultDataDir, loadConfig, saveConfig, configPath } from '@inner-thoughts/store';
-import { analyzeSession, createRunner, renderAsset, renderJournal } from '@inner-thoughts/analysis';
+import { analyzeSession, createRunner, renderAsset, renderJournal, compareLessons } from '@inner-thoughts/analysis';
 import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
 import { startServer } from '@inner-thoughts/server';
@@ -12,6 +12,7 @@ import { spawn } from 'node:child_process';
 import { ingest } from './ingest.js';
 import { claudeSettingsPath, hookEntry, installHook, isHookInstalled, uninstallHook } from './hooks.js';
 import { buildOverview, weeklyReflection } from '@inner-thoughts/server';
+import { captureCodexTurn, codexNotifyConfig } from './codex.js';
 
 // Dev: packages/cli/src → packages/web/dist. Packed: dist/ → web/ next to it.
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -24,6 +25,45 @@ const program = new Command()
   .name('inner-thoughts')
   .description('Engineering journal built from your coding-agent sessions. Local only.')
   .version(VERSION);
+
+program.command('codex-setup')
+  .description('Print the Codex notify configuration and bundled skill location')
+  .action(() => {
+    const skill = [path.resolve(HERE, '../../codex-mod/skills/inner-thoughts'), path.resolve(HERE, '../skills/inner-thoughts')].find((p) => fs.existsSync(p));
+    console.log(`Add this at the top level of your Codex config.toml (before any [tables]):\n\n${codexNotifyConfig()}\n\nIf you already use notify, chain the commands in your existing notification script instead of replacing it.\nCapture is local only. Analyze completed work from the journal or CLI.\n\nSkill to copy or symlink into your repository's .agents/skills/inner-thoughts:\n${skill ?? 'See packages/codex-mod/skills/inner-thoughts in the source repository.'}`);
+  });
+
+program.command('codex-notify')
+  .description('Capture a Codex agent-turn-complete notification')
+  .argument('<notification>', 'JSON argument supplied by Codex notify')
+  .option('--codex-home <path>', 'Codex data directory')
+  .action((input: string, opts: { codexHome?: string }) => {
+    if (process.env.INNER_THOUGHTS_HOOK_ACTIVE) return;
+    const store = openStore();
+    try { captureCodexTurn(store, loadConfig(), input, { codexHome: opts.codexHome, log: (m) => console.error(m) }); }
+    finally { store.close(); }
+  });
+
+program.command('compare')
+  .description('Draft answers with and without approved lessons (two model calls; requires analysis consent)')
+  .argument('<prompt>')
+  .addOption(new Option('--agent <agent>', 'provider CLI').choices(['codex', 'claude-code']).default('codex'))
+  .option('--repo <path>', 'repository for approved lessons')
+  .option('--json', 'machine-readable comparison, including lesson IDs for compare-vote')
+  .action(async (prompt: string, opts: { agent: string; repo?: string; json?: boolean }) => {
+    const cfg = loadConfig();
+    if (!cfg.consent.externalAnalysis) throw new Error('Analysis consent is off. Enable it in Settings or with config consent on.');
+    const store = openStore();
+    try {
+      const repository = path.resolve(opts.repo ?? process.cwd());
+      const lessons = store.listLessons({ repository, includePending: false, limit: 20 });
+      if (!lessons.length) throw new Error('No approved lessons for this repository. Review recommendations first.');
+      const runner = createRunner({ agent: opts.agent, logDir: path.join(defaultDataDir(), 'outbound') });
+      const result = { ...await compareLessons(runner, prompt, lessons), repository };
+      if (opts.json) console.log(JSON.stringify(result));
+      else console.log(`A — baseline\n${result.baseline}\n\nB — with lessons\n${result.withLessons}\n\nBoth are drafts without repository inspection. No vote has been recorded.`);
+    } finally { store.close(); }
+  });
 
 program
   .command('ingest')
@@ -79,8 +119,8 @@ program
             String(s.userMessages).padStart(4),
             String(s.toolCalls).padStart(5),
             String(s.toolErrors).padStart(4),
-            fmt(s.tokensIn).padStart(7),
-            fmt(s.tokensOut).padStart(8),
+            (s.tokenUsageKnown ? fmt(s.tokensIn) : '?').padStart(7),
+            (s.tokenUsageKnown ? fmt(s.tokensOut) : '?').padStart(8),
             ` ${s.title ?? ''}${s.title ? ' ' : ''}[${repo}]`,
           ].join(' '),
         );
@@ -531,4 +571,7 @@ program
     console.log(JSON.stringify({ recorded: true, marked }));
   });
 
-program.parse();
+program.parseAsync().catch((error: Error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

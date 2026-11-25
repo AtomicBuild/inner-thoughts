@@ -6,3 +6,4 @@ packages/cli/*.tgz
 packages/cli/web/
 packages/cli/LICENSE
 packages/cli/THIRD_PARTY_NOTICES.md
+packages/cli/skills/

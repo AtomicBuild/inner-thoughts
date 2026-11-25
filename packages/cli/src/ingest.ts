@@ -50,18 +50,24 @@ function redactEvent(e: Event): { event: Event; hits: number } {
 
 export function ingest(store: Store, opts: IngestOptions = {}): IngestResult {
   const log = opts.log ?? (() => {});
+  const warn = opts.log ?? ((message: string) => console.warn(message));
   const res: IngestResult = { discovered: 0, ingested: 0, skipped: 0, excluded: 0, empty: 0, redactions: 0, queued: 0 };
   // Keep --base-dir imports scoped to Claude unless an agent is specified.
   const agent = opts.agent ?? (opts.baseDir ? 'claude-code' : 'all');
   let sources = [
     ...(agent !== 'codex' ? discoverSessions(opts.baseDir).map((src) => ({ src, parse: () => parseSession(src) })) : []),
-    ...(agent !== 'claude-code' ? discoverCodex(opts.codexHome).map((src) => ({ src, parse: () => parseCodex(src) })) : []),
+    ...(agent !== 'claude-code' ? discoverCodex(opts.codexHome, warn).map((src) => ({ src, parse: () => parseCodex(src, warn, (repository) => !isExcludedRepository(repository, opts.excludedRepositories ?? [])) })) : []),
   ];
-  if (opts.sessionId) sources = sources.filter(({ src }) => src.sessionId === opts.sessionId);
+  if (opts.sessionId) {
+    type Tree = { sessionId: string; children?: Tree[] };
+    const contains = (src: Tree): boolean =>
+      src.sessionId === opts.sessionId || Boolean(src.children?.some(contains));
+    sources = sources.filter(({ src }) => contains(src));
+  }
   res.discovered = sources.length;
 
   for (const { src, parse } of sources) {
-    const fp = fingerprint(src);
+    const fp = `${fingerprint(src)}|excluded:${JSON.stringify([...(opts.excludedRepositories ?? [])].sort())}`;
     if (store.getCheckpoint(src.mainPath) === fp) {
       res.skipped++;
       continue;

@@ -84,6 +84,15 @@ gives you the text to copy; where it goes is up to you.
 
 ## 🛠️ Commands
 
+For Codex, `inner-thoughts codex-setup` prints the turn-capture configuration
+and bundled skill location. Copy the skill to your project's
+`.agents/skills/inner-thoughts` and invoke `$inner-thoughts` to apply approved
+lessons or review recommendations. Capture is local only; it does not run
+analysis after every turn. `inner-thoughts compare "question" --agent codex
+--repo /project --json` compares two drafts using existing analysis consent.
+The skill supports review and voting in chat; Claude's custom panes and
+every-request prompt injection remain Claude-specific.
+
 | Command | What it does |
 |---|---|
 | `inner-thoughts init` | Set up the store, the Claude Code hook and analysis consent. `-y` accepts the defaults, `--consent on\|off`, `--no-hook`. |

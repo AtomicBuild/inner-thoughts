@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import type { Event, NormalizedSession } from '@inner-thoughts/core';
 import type { SessionSource } from './discover.js';
+import { parentSessionId, type Diagnostic } from './discover.js';
 import { object, string } from './jsonl.js';
 import { text, isMeta } from './content.js';
 
@@ -41,12 +42,13 @@ function databasePath(home: string, prefix: string): string | null {
   return names.length ? path.join(home, names[0]) : null;
 }
 
-export function discoverHistory(home: string): SessionSource[] {
+export function discoverHistory(home: string, warn: Diagnostic = () => {}): SessionSource[] {
   const statePath = databasePath(home, 'state');
   const historyPath = databasePath(home, 'thread_history');
   if (!statePath || !historyPath) return [];
-  const state = new Database(statePath, { readonly: true, fileMustExist: true });
+  let state: Database.Database | undefined;
   try {
+    state = new Database(statePath, { readonly: true, fileMustExist: true });
     const history = new Database(historyPath, { readonly: true, fileMustExist: true });
     try {
       const threads = state.prepare('SELECT * FROM threads ORDER BY created_at, id').all() as HistoryThread[];
@@ -60,16 +62,19 @@ export function discoverHistory(home: string): SessionSource[] {
         // Only catalogued threads are imported, not orphaned history left by
         // deleted sessions. Fingerprints include WAL-visible, per-thread state.
         const fingerprint = 'codex-history-v1:' + createHash('sha256').update(JSON.stringify([thread, revision])).digest('hex');
-        sources.push({ sessionId: thread.id, mainPath: `${historyPath}#thread=${thread.id}`, fingerprint, history: { path: historyPath, thread } });
+        sources.push({ sessionId: thread.id, mainPath: `${historyPath}#thread=${thread.id}`, fingerprint, history: { path: historyPath, thread }, parentSessionId: parentSessionId(thread.source) });
       }
       return sources;
     } finally { history.close(); }
-  } finally { state.close(); }
+  } catch {
+    warn('Codex SQLite history could not be read (unsupported schema, unavailable database, or lock). JSONL import will continue.');
+    return [];
+  } finally { state?.close(); }
 }
 
 const iso = (milliseconds: number) => new Date(milliseconds).toISOString();
 
-export function parseHistorySession(src: SessionSource): NormalizedSession | null {
+export function parseHistorySession(src: SessionSource, warn: Diagnostic = () => {}): NormalizedSession | null {
   if (!src.history) return null;
   const { thread } = src.history;
   const db = new Database(src.history.path, { readonly: true, fileMustExist: true });
@@ -101,7 +106,7 @@ export function parseHistorySession(src: SessionSource): NormalizedSession | nul
     const tool = (name: string, input: unknown, output: string, failed = false) => {
       const call = emit({ type: 'tool_call', role: 'assistant', content: '', toolName: name,
         toolInput: JSON.stringify(input), toolUseId: baseId }, ':call');
-      if (item.status !== 'inProgress') emit({ type: 'tool_result', role: 'user', content: output,
+      if (item.status !== 'inProgress') emit({ type: 'tool_result', role: 'user', content: failed ? `${String(item.status ?? 'failed')}\n${output}` : output,
         toolName: name, toolUseId: baseId, parentId: call.id, isError: failed }, ':result', end);
     };
     const failed = item.status === 'failed' || item.status === 'declined' || item.status === 'rejected';
@@ -123,7 +128,7 @@ export function parseHistorySession(src: SessionSource): NormalizedSession | nul
         break;
       case 'mcpToolCall': {
         const result = object(item.result);
-        tool(`${item.server}.${item.tool}`, item.arguments ?? {}, item.error ? text(item.error) : text(result.content ?? result.structuredContent),
+        tool(`${item.server}.${item.tool}`, item.arguments ?? {}, item.error ? text(item.error) : text(result.content ?? result.structuredContent) || String(item.status ?? ''),
           failed || item.error != null || result.isError === true);
         break;
       }
@@ -134,9 +139,14 @@ export function parseHistorySession(src: SessionSource): NormalizedSession | nul
         tool('view_image', { path: item.path }, '[image]', failed);
         break;
       case 'plan':
-        if (string(item.text)) emit({ type: 'assistant_message', role: 'assistant', content: String(item.text) });
+        emit({ type: 'assistant_message', role: 'assistant', content: text(item.text ?? item.plan), toolName: 'plan' });
         break;
       // Skip reasoning (including summaries) and internal compaction records.
+      case 'reasoning':
+      case 'contextCompaction':
+        break;
+      default:
+        warn(`Codex history skipped an unsupported item type: ${String(item.type).replace(/[^a-zA-Z0-9_]/g, '').slice(0, 60)}`);
     }
   }
   if (!events.some((e) => !e.isMeta && (e.type === 'user_message' || e.type === 'assistant_message'))) return null;
