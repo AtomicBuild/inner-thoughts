@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
-import type { Event, JournalEntry, Observation, Recommendation, Session } from '@inner-thoughts/core';
+import type { AgentId, Event, JournalEntry, Observation, Recommendation, Session } from '@inner-thoughts/core';
 import { MIGRATIONS } from './migrations.js';
 
 export function defaultDataDir(): string {
@@ -14,7 +14,7 @@ export interface SessionSummary {
   id: string;
   title: string | null;
   repository: string | null;
-  agent: string;
+  agent: AgentId;
   model: string | null;
   startedAt: string;
   endedAt: string;
@@ -121,6 +121,13 @@ export interface Store {
   finishJob(id: number, error?: string): void;
   countJobs(kind: string): { pending: number; running: number; failed: number };
   latestAnalysisJob(sessionId: string): AnalysisJobStatus | null;
+  // Jobs left 'running' by a process that died (Ctrl+C, crash) are never picked
+  // up again. Requeue those older than `minutes`; fail them after `maxAttempts`.
+  // Age-based, because the server worker and the hook's `work` process can run
+  // at the same time and must not reset each other's live job.
+  recoverStaleJobs(kind: string, minutes: number, maxAttempts: number): number;
+  // Drops queued (not running) jobs, e.g. when analysis consent changes.
+  cancelPendingJobs(kind: string): number;
   observationCounts(since: string | null, until: string | null): CategoryCount[];
   sessionCountBetween(since: string | null, until: string | null): number;
   getSession(id: string): Session | null;
@@ -134,6 +141,12 @@ export interface Store {
   listSessions(): SessionSummary[];
   enqueue(kind: string, payload: unknown): void;
   close(): void;
+}
+
+// An analysis is two CLI calls with a 5-minute timeout each, so a job still
+// 'running' after 15 minutes belongs to a process that is gone.
+export function recoverAnalysisJobs(store: Store): number {
+  return store.recoverStaleJobs('analyze', 15, 3);
 }
 
 function migrate(db: Database.Database): void {
@@ -277,6 +290,15 @@ export function openStore(dir = defaultDataDir()): Store {
       `SELECT SUM(status = 'pending') AS pending, SUM(status = 'running') AS running, SUM(status = 'failed') AS failed FROM jobs WHERE kind = ?`,
     ),
     latestAnalysisJob: db.prepare(`SELECT status, error FROM jobs WHERE kind = 'analyze' AND json_extract(payload, '$.sessionId') = ? ORDER BY id DESC LIMIT 1`),
+    failStaleJobs: db.prepare(
+      `UPDATE jobs SET status = 'failed', error = 'Analysis was interrupted repeatedly. Retry the session.', updated_at = datetime('now')
+       WHERE kind = ? AND status = 'running' AND updated_at < datetime('now', ?) AND attempts >= ?`,
+    ),
+    requeueStaleJobs: db.prepare(
+      `UPDATE jobs SET status = 'pending', updated_at = datetime('now')
+       WHERE kind = ? AND status = 'running' AND updated_at < datetime('now', ?)`,
+    ),
+    cancelPendingJobs: db.prepare(`DELETE FROM jobs WHERE kind = ? AND status = 'pending'`),
     observationCounts: db.prepare(
       `SELECT o.category, o.suspected_root_cause AS rootCause, COUNT(*) AS count, COUNT(DISTINCT o.session_id) AS sessions
        FROM observations o JOIN sessions s ON s.id = o.session_id
@@ -423,6 +445,12 @@ export function openStore(dir = defaultDataDir()): Store {
       return { pending: r.pending ?? 0, running: r.running ?? 0, failed: r.failed ?? 0 };
     },
     latestAnalysisJob: (id) => (stmts.latestAnalysisJob.get(id) as AnalysisJobStatus | undefined) ?? null,
+    recoverStaleJobs: db.transaction((kind: string, minutes: number, maxAttempts: number) => {
+      const age = `-${minutes} minutes`;
+      stmts.failStaleJobs.run(kind, age, maxAttempts);
+      return stmts.requeueStaleJobs.run(kind, age).changes;
+    }),
+    cancelPendingJobs: (kind) => stmts.cancelPendingJobs.run(kind).changes,
     observationCounts: (since, until) => stmts.observationCounts.all(since, since, until, until) as CategoryCount[],
     sessionCountBetween: (since, until) => (stmts.sessionCountBetween.get(since, since, until, until) as { n: number }).n,
     getSession: (id) => (stmts.getSession.get(id) as Session | undefined) ?? null,

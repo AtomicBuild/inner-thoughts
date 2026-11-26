@@ -5,7 +5,8 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
-import { createRunner } from './runner.js';
+import { codexMcpServerIds, createRunner, isAnalysisSupported } from './runner.js';
+import { addCost, formatCost } from './cost.js';
 import { SCHEMA as observationsSchema } from './prompts/observations.v1.js';
 import { SCHEMA as journalSchema } from './prompts/journal.v1.js';
 import { analyzeSession } from './pipeline.js';
@@ -47,6 +48,51 @@ describe('source CLI runners', () => {
     expect(createRunner({ agent: 'codex' }).kind).toBe('codex-cli');
     expect(createRunner({ agent: 'claude-code' }).kind).toBe('claude-cli');
     expect(() => createRunner({ agent: 'cursor' })).toThrow('not supported');
+  });
+
+  it('reports which agents can be analyzed, matching createRunner', () => {
+    for (const agent of ['codex', 'claude-code', 'cursor'] as const) {
+      let creates = true;
+      try { createRunner({ agent }); } catch { creates = false; }
+      expect(isAnalysisSupported(agent)).toBe(creates);
+    }
+  });
+
+  it('ignores Codex event fields of an unexpected type instead of failing the analysis', async () => {
+    const events = [
+      { type: 'thread.started', model: 42 },
+      { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({ observations: [] }) } },
+      { type: 'turn.completed', usage: { input_tokens: 'many', output_tokens: 7 } },
+    ];
+    mockCli(events.map((e) => JSON.stringify(e)).join('\n'));
+    const result = await createRunner({ agent: 'codex' }).complete(request);
+    expect(result).toMatchObject({ json: { observations: [] }, model: 'codex-configured', tokensIn: 0, tokensOut: 7 });
+  });
+
+  it('runs Codex analysis with tools, web search, apps and every configured MCP server disabled', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home-')); dirs.push(home);
+    fs.writeFileSync(path.join(home, 'config.toml'), [
+      'model = "gpt-configured"',
+      '[mcp_servers.docs]', 'command = "docs-mcp"',
+      '[mcp_servers.docs.env]', 'TOKEN = "x"',
+      '[mcp_servers."has.dot"]', 'command = "x"',
+    ].join('\n'));
+    vi.stubEnv('CODEX_HOME', home);
+    let args: string[] = [];
+    mockCli(codexOutput({ observations: [] }), { inspect: (a) => { args = a; } });
+    await createRunner({ agent: 'codex' }).complete(request);
+    const overrides = args.flatMap((arg, i) => (args[i - 1] === '-c' ? [arg] : []));
+    expect(overrides).toEqual([
+      'features.shell_tool=false', 'features.apps=false', 'features.view_image=false', 'features.multi_agent=false',
+      'web_search="disabled"', 'mcp_servers.docs.enabled=false',
+    ]);
+    expect(args).toContain('read-only');
+    expect(args).not.toContain('--ignore-user-config'); // the configured model and provider still apply
+  });
+
+  it('rejects a Claude result that is not an object', async () => {
+    mockCli('[1, 2]');
+    await expect(createRunner({ agent: 'claude-code' }).complete(request)).rejects.toThrow('invalid analysis JSON');
   });
 
   it('inherits Codex config/auth, redacts prompts and logs, closes schemas and cleans temporary files', async () => {
@@ -150,5 +196,19 @@ describe('source CLI runners', () => {
         { model: 'codex-configured', tokens_in: 100, tokens_out: 20, cost_usd: null },
       ]);
     } finally { store.close(); }
+  });
+});
+
+describe('cost helpers', () => {
+  it('formats known and unknown costs', () => {
+    expect(formatCost(0.12345)).toBe('$0.123');
+    expect(formatCost(0.12345, 4)).toBe('$0.1235');
+    expect(formatCost(null)).toBe('not reported by provider');
+  });
+
+  it('keeps a total unknown once any part is unknown', () => {
+    expect(addCost(0.1, 0.2)).toBeCloseTo(0.3);
+    expect(addCost(0.1, null)).toBeNull();
+    expect(addCost(null, 0.2)).toBeNull();
   });
 });

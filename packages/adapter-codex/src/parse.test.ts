@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NormalizedSession } from '@inner-thoughts/core';
 import { discoverSessions, parseSession } from './index.js';
@@ -31,6 +32,15 @@ describe('Codex discovery', () => {
     expect(discoverSessions()).toHaveLength(2);
   });
 
+  it('keeps rollout sessions and warns when the history database has an unknown schema', () => {
+    const { home } = fixture([meta(), message('user', 'Fix login')]);
+    for (const name of ['state_9.sqlite', 'thread_history_1.sqlite']) new Database(path.join(home, name)).close();
+    const warnings: string[] = [];
+    expect(discoverSessions(home, (m) => warnings.push(m)).map((s) => s.sessionId)).toEqual(['s1']);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('no such table');
+  });
+
   it('handles large metadata headers and UTF-8 across read buffers', () => {
     const header = meta(); Object.assign(header.payload, { base_instructions: 'é'.repeat(70000) });
     const f = fixture([header, message('user', 'Fix café')]);
@@ -39,32 +49,72 @@ describe('Codex discovery', () => {
 });
 
 describe('Codex parser', () => {
-  it('normalizes metadata, messages, function/custom calls and errors; drops internal reasoning and duplicate records', () => {
+  // One realistic rollout: setup and developer messages, a message mirrored as a
+  // legacy event, duplicate records, a failing and a passing tool, reasoning,
+  // and a truncated last line from a session still being written.
+  function fullRollout() {
     const call = record('response_item', { type: 'function_call', name: 'exec_command', call_id: 'c1', arguments: '{"cmd":"pnpm test"}' }, 3);
-    const f = fixture([
-      meta(), record('turn_context', { model: 'codex-model' }),
-      message('developer', 'private instructions'), message('user', '<environment_context>setup</environment_context>', 1),
-      message('user', 'Fix login', 2), record('event_msg', { type: 'user_message', message: 'Fix login' }, 2),
-      call, call,
+    return fixture([
+      meta(),
+      record('turn_context', { model: 'codex-model' }),
+      message('developer', 'private instructions'),
+      message('user', '<environment_context>setup</environment_context>', 1),
+      message('user', 'Fix login', 2),
+      record('event_msg', { type: 'user_message', message: 'Fix login' }, 2),
+      call,
+      call,
       record('response_item', { type: 'function_call_output', call_id: 'c1', output: 'Process exited with code 1\nTests failed' }, 4),
       record('response_item', { type: 'reasoning', summary: [{ text: 'secret reasoning' }], encrypted_content: 'private' }, 5),
       record('response_item', { type: 'custom_tool_call', call_id: 'c2', name: 'apply_patch', input: '*** Begin Patch\n*** End Patch' }, 6),
       record('response_item', { type: 'custom_tool_call_output', call_id: 'c2', output: [{ type: 'input_text', text: '{"exit_code":0,"output":"OK"}' }] }, 7),
-      message('assistant', 'Fixed', 8), message('assistant', 'Fixed', 8),
+      message('assistant', 'Fixed', 8),
+      message('assistant', 'Fixed', 8),
       record('event_msg', { type: 'agent_message', message: 'Fixed' }, 8),
       record('event_msg', { type: 'item_completed', item: { type: 'AgentMessage', content: [{ type: 'text', text: 'Fixed' }] } }, 8),
     ], '{"type":"response_item"');
-    const parsed = f.parse();
+  }
+
+  it('produces a valid session with metadata from session_meta and turn_context', () => {
+    const parsed = fullRollout().parse();
     expect(NormalizedSession.safeParse(parsed).success).toBe(true);
-    expect(parsed.session).toMatchObject({ id: 's1', agent: 'codex', repository: '/work/app', gitBranch: 'main', model: 'codex-model', agentVersion: '1.0', title: 'Fix login', endedAt: '2026-11-01T10:00:08.000Z' });
-    expect(parsed.events.filter((e) => e.type === 'user_message' && !e.isMeta)).toHaveLength(1);
-    expect(parsed.events.filter((e) => e.type === 'assistant_message')).toHaveLength(1);
-    expect(parsed.events.filter((e) => e.type === 'tool_call')).toHaveLength(2);
-    const results = parsed.events.filter((e) => e.type === 'tool_result');
+    expect(parsed.session).toMatchObject({
+      id: 's1', agent: 'codex', repository: '/work/app', gitBranch: 'main', model: 'codex-model',
+      agentVersion: '1.0', title: 'Fix login', endedAt: '2026-11-01T10:00:08.000Z',
+    });
+  });
+
+  it('keeps one copy of mirrored and duplicated messages, with setup messages marked meta', () => {
+    const { events } = fullRollout().parse();
+    expect(events.filter((e) => e.type === 'user_message' && !e.isMeta)).toHaveLength(1);
+    expect(events.filter((e) => e.type === 'user_message' && e.isMeta)).toHaveLength(1);
+    expect(events.filter((e) => e.type === 'assistant_message')).toHaveLength(1);
+  });
+
+  it('links function and custom tool results to their calls and flags failures', () => {
+    const { events } = fullRollout().parse();
+    expect(events.filter((e) => e.type === 'tool_call')).toHaveLength(2);
+    const results = events.filter((e) => e.type === 'tool_result');
     expect(results.map((e) => e.isError)).toEqual([true, false]);
-    expect(results[0].parentId).toBe(parsed.events.find((e) => e.type === 'tool_call')!.id);
-    expect(JSON.stringify(parsed)).not.toMatch(/secret reasoning|private instructions|encrypted_content/);
-    expect(f.parse().events.map((e) => e.id)).toEqual(parsed.events.map((e) => e.id));
+    expect(results[0].parentId).toBe(events.find((e) => e.type === 'tool_call')!.id);
+  });
+
+  it('never includes reasoning or developer instructions', () => {
+    expect(JSON.stringify(fullRollout().parse())).not.toMatch(/secret reasoning|private instructions|encrypted_content/);
+  });
+
+  it('warns about unreadable lines but not about a line still being written', () => {
+    const f = fixture([meta(), message('user', 'Fix login'), 'not a record', message('assistant', 'Done', 2)], '{"type":"respo');
+    const warnings: string[] = [];
+    expect(parseSession(discoverSessions(f.home)[0], (m) => warnings.push(m))!.events).toHaveLength(2);
+    expect(warnings).toEqual(['Codex session s1: 1 unreadable line(s) skipped']);
+    const clean: string[] = [];
+    parseSession(discoverSessions(fullRollout().home)[0], (m) => clean.push(m));
+    expect(clean).toEqual([]);
+  });
+
+  it('produces the same event ids when parsed again', () => {
+    const f = fullRollout();
+    expect(f.parse().events.map((e) => e.id)).toEqual(f.parse().events.map((e) => e.id));
   });
 
   it('counts cumulative tokens once, subtracts cache hits, and ignores mirrored usage records', () => {

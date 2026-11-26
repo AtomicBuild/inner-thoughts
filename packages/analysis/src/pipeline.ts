@@ -10,6 +10,7 @@ import { computeSignals, type Signals } from './signals.js';
 import * as obsPrompt from './prompts/observations.v1.js';
 import * as journalPrompt from './prompts/journal.v1.js';
 import type { LlmRunner } from './runner.js';
+import { addCost, formatCost } from './cost.js';
 
 export interface AnalysisOptions {
   runner: LlmRunner | null; // null = no consent for external analysis: signals only
@@ -117,7 +118,7 @@ export async function analyzeSession(store: Store, sessionId: string, opts: Anal
     schema: journalPrompt.SCHEMA,
   });
   runs.push({ stage: 'journal', promptVersion: journalPrompt.VERSION, model: jRes.model, tokensIn: jRes.tokensIn, tokensOut: jRes.tokensOut, costUsd: jRes.costUsd });
-  result.costUsd = result.costUsd === null || jRes.costUsd === null ? null : result.costUsd + jRes.costUsd;
+  result.costUsd = addCost(result.costUsd, jRes.costUsd);
   const j = jRes.json as journalPrompt.JournalOutput;
   const finding = (f: { text: string; evidence: string[] }) => ({ text: f.text, evidence: resolveEvidence(digest.aliases, f.evidence ?? []) });
   const journalId = randomUUID();
@@ -142,7 +143,7 @@ export async function analyzeSession(store: Store, sessionId: string, opts: Anal
     subsequentResult: null,
     feedback: null,
   }));
-  log(`journal written with ${jRes.model} (${result.recommendations.length} recommendations, ${result.costUsd === null ? 'cost not reported by provider' : `$${result.costUsd.toFixed(4)}`})`);
+  log(`journal written with ${jRes.model} (${result.recommendations.length} recommendations, cost ${formatCost(result.costUsd, 4)})`);
 
   store.saveAnalysis(sessionId, { observations: result.observations, journal: result.journal, recommendations: result.recommendations, runs });
   return result;

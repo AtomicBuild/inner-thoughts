@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 import { Command, Option } from 'commander';
 import * as path from 'node:path';
-import { openStore, defaultDataDir, loadConfig, saveConfig, configPath } from '@inner-thoughts/store';
-import { analyzeSession, createRunner, estimateBackfill, queueBackfill, renderAsset, renderJournal, type BackfillEstimate } from '@inner-thoughts/analysis';
+import { openStore, defaultDataDir, loadConfig, saveConfig, configPath, recoverAnalysisJobs, type Config, type Store } from '@inner-thoughts/store';
+import {
+  addCost, analyzeSession, createAnalysisRunner, estimateBackfill, formatCost, queueBackfill, renderAsset, renderJournal,
+  type BackfillEstimate,
+} from '@inner-thoughts/analysis';
+import type { AgentId } from '@inner-thoughts/core';
 import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
 import { startServer } from '@inner-thoughts/server';
@@ -19,6 +23,25 @@ const WEB_DIST = [path.resolve(HERE, '../../web/dist'), path.resolve(HERE, '../w
 
 // package.json sits one level up both from src/ (dev) and from dist/ (packed).
 const VERSION = (JSON.parse(fs.readFileSync(path.resolve(HERE, '../package.json'), 'utf8')) as { version: string }).version;
+
+// Queue sessions for analysis on import only with consent. Jobs queued while
+// consent is off would all be sent the moment it is turned on.
+const analyzeDays = (cfg: Config, days = cfg.autoAnalyzeDays) => (cfg.consent.externalAnalysis ? days : undefined);
+
+const printWarnings = (r: { warnings: string[] }) => {
+  for (const w of r.warnings) console.error(`warning: ${w}`);
+};
+
+// Turning consent off cancels queued analyses. Turning it on keeps the queue:
+// `init` queues recent sessions without consent so they run once it is given.
+function setConsent(cfg: Config, on: boolean, store?: Store): void {
+  if (cfg.consent.externalAnalysis && !on) {
+    const s = store ?? openStore();
+    s.cancelPendingJobs('analyze');
+    if (!store) s.close();
+  }
+  cfg.consent.externalAnalysis = on;
+}
 
 const program = new Command()
   .name('inner-thoughts')
@@ -45,11 +68,12 @@ program
         baseDir: opts.baseDir,
         codexHome: opts.codexHome,
         excludedRepositories: [...cfg.excludedRepositories, ...(opts.exclude ?? [])],
-        autoAnalyzeDays: opts.analyze ? cfg.autoAnalyzeDays : undefined,
+        autoAnalyzeDays: opts.analyze ? analyzeDays(cfg) : undefined,
         log: opts.quiet ? undefined : (m) => console.log(m),
       });
+      printWarnings(r);
       console.log(
-        `discovered ${r.discovered} · ingested ${r.ingested} · unchanged ${r.skipped} · empty ${r.empty} · excluded ${r.excluded} · redactions ${r.redactions} · queued ${r.queued}`,
+        `discovered ${r.discovered} · ingested ${r.ingested} · unchanged ${r.skipped} · empty ${r.empty} · excluded ${r.excluded} · failed ${r.failed} · redactions ${r.redactions} · queued ${r.queued}`,
       );
     } finally {
       store.close();
@@ -113,7 +137,7 @@ program
         return;
       }
       const useLlm = cfg.consent.externalAnalysis && !opts.signalsOnly;
-      const runner = useLlm ? createRunner({ agent: match[0].agent, logDir: path.join(defaultDataDir(), 'outbound'), claudeModel: cfg.claudeModel }) : null;
+      const runner = useLlm ? createAnalysisRunner(match[0].agent, cfg.claudeModel) : null;
       if (!useLlm) console.error('external analysis is off (run `inner-thoughts config consent on`); computing signals only');
       const result = await analyzeSession(store, id, { runner, log: (m) => console.error(`· ${m}`) });
       console.log(renderJournal(result, store.getEvents(id)));
@@ -132,7 +156,8 @@ program
     const store = openStore();
     const cfg = loadConfig();
     if (opts.ingest) {
-      const r = ingest(store, { excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: cfg.autoAnalyzeDays });
+      const r = ingest(store, { excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: analyzeDays(cfg) });
+      printWarnings(r);
       console.log(`ingest: ${r.ingested} new/changed, ${r.skipped} unchanged, ${r.queued} queued for analysis`);
     }
     const { url } = startServer({ store, webDist: WEB_DIST, port: Number(opts.port), log: (m) => console.log(`· ${m}`) });
@@ -204,10 +229,10 @@ program
       } else console.log('hook skipped; run `inner-thoughts init` again later or use `inner-thoughts open` to import manually');
     }
 
-    if (opts.consent === 'on' || opts.consent === 'off') cfg.consent.externalAnalysis = opts.consent === 'on';
+    if (opts.consent === 'on' || opts.consent === 'off') setConsent(cfg, opts.consent === 'on', store);
     else if (!opts.yes) {
       console.log(`\nJournal entries need a model. With consent, redacted session digests are sent through the session provider’s CLI login (Claude Code analysis uses the "${cfg.claudeModel}" model; set claudeModel in config.json). Everything sent is logged in ${path.join(dir, 'outbound')}.`);
-      cfg.consent.externalAnalysis = await ask('Enable analysis?', cfg.consent.externalAnalysis);
+      setConsent(cfg, await ask('Enable analysis?', cfg.consent.externalAnalysis), store);
     }
     saveConfig(cfg);
     console.log(`analysis consent: ${cfg.consent.externalAnalysis ? 'on' : 'off'}`);
@@ -223,9 +248,11 @@ program
     if (!cfg.consent.externalAnalysis) {
       // Without consent nothing runs; keep the default queue for when it is turned on.
       const r = ingest(store, { excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: cfg.autoAnalyzeDays });
+      printWarnings(r);
       console.log(`imported ${r.ingested} sessions (${r.queued} recent ones queued for analysis, ${r.redactions} redactions)`);
     } else {
       const r = ingest(store, { excludedRepositories: cfg.excludedRepositories });
+      printWarnings(r);
       console.log(`imported ${r.ingested} sessions (${r.redactions} redactions)`);
       const estimate = estimateBackfill(store, { windows, claudeModel: cfg.claudeModel });
       let days = backfill;
@@ -262,8 +289,9 @@ program
     try {
       const store = openStore();
       const cfg = loadConfig();
-      const r = ingest(store, { agent: 'claude-code', sessionId: payload.session_id, excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: 365 });
+      const r = ingest(store, { agent: 'claude-code', sessionId: payload.session_id, excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: analyzeDays(cfg, 365) });
       store.close();
+      for (const w of r.warnings) log(`session-end warning: ${w}`);
       log(`session-end ${payload.session_id}: ingested ${r.ingested}, queued ${r.queued}`);
       if (r.queued && cfg.consent.externalAnalysis) {
         const out = fs.openSync(logPath, 'a');
@@ -286,6 +314,7 @@ program
       store.close();
       return;
     }
+    recoverAnalysisJobs(store);
     let job;
     while ((job = store.nextJob('analyze'))) {
       const sessionId = String(job.payload.sessionId);
@@ -295,9 +324,8 @@ program
         continue;
       }
       try {
-        const runner = createRunner({ agent: session.agent, logDir: path.join(defaultDataDir(), 'outbound'), claudeModel: cfg.claudeModel });
-        const r = await analyzeSession(store, sessionId, { runner });
-        console.log(`${new Date().toISOString()} analyzed ${sessionId.slice(0, 8)} ${session.title ?? ''}: ${r.observations.length} observations, ${r.costUsd === null ? 'cost not reported by provider' : `$${r.costUsd.toFixed(3)}`}`);
+        const r = await analyzeSession(store, sessionId, { runner: createAnalysisRunner(session.agent, cfg.claudeModel) });
+        console.log(`${new Date().toISOString()} analyzed ${sessionId.slice(0, 8)} ${session.title ?? ''}: ${r.observations.length} observations, cost ${formatCost(r.costUsd)}`);
         store.finishJob(job.id);
       } catch (e) {
         console.log(`${new Date().toISOString()} failed ${sessionId.slice(0, 8)}: ${(e as Error).message}`);
@@ -344,12 +372,12 @@ program
       process.exitCode = 1;
       return;
     }
-    const rows = store.db.prepare(`SELECT id, title, agent FROM sessions WHERE title IS NOT NULL ORDER BY started_at`).all() as Array<{ id: string; title: string; agent: string }>;
+    const rows = store.db.prepare(`SELECT id, title, agent FROM sessions WHERE title IS NOT NULL ORDER BY started_at`).all() as Array<{ id: string; title: string; agent: AgentId }>;
     const update = store.db.prepare(`UPDATE sessions SET title = ? WHERE id = ?`);
     let changed = 0;
     let cost: number | null = 0;
     for (const agent of new Set(rows.map((row) => row.agent))) {
-      const runner = createRunner({ agent, logDir: path.join(defaultDataDir(), 'outbound'), claudeModel: cfg.claudeModel });
+      const runner = createAnalysisRunner(agent, cfg.claudeModel);
       const providerRows = rows.filter((row) => row.agent === agent);
       for (let i = 0; i < providerRows.length; i += 50) {
         const batch = providerRows.slice(i, i + 50);
@@ -358,7 +386,7 @@ program
           user: `Return "titles": one object per input, in the same order, with "id" and "title". For titles already in English, return the title unchanged.\n\n${JSON.stringify(batch)}`,
           schema: { type: 'object', required: ['titles'], properties: { titles: { type: 'array', items: { type: 'object', required: ['id', 'title'], properties: { id: { type: 'string' }, title: { type: 'string' } } } } } },
         });
-        cost = cost === null || res.costUsd === null ? null : cost + res.costUsd;
+        cost = addCost(cost, res.costUsd);
         const out = (res.json as { titles: Array<{ id: string; title: string }> }).titles ?? [];
         const byId = new Map(batch.map((r) => [r.id, r.title]));
         for (const t of out) {
@@ -370,7 +398,7 @@ program
         }
       }
     }
-    console.log(`${changed} titles ${opts.dryRun ? 'would change' : 'changed'} (${cost === null ? 'cost not reported by provider' : `$${cost.toFixed(3)}`})`);
+    console.log(`${changed} titles ${opts.dryRun ? 'would change' : 'changed'} (cost ${formatCost(cost)})`);
     store.close();
   });
 
@@ -385,7 +413,7 @@ program
       console.log(`${configPath()}\n${JSON.stringify(cfg, null, 2)}`);
       return;
     }
-    if (key === 'consent' && (value === 'on' || value === 'off')) cfg.consent.externalAnalysis = value === 'on';
+    if (key === 'consent' && (value === 'on' || value === 'off')) setConsent(cfg, value === 'on');
     else if (key === 'exclude' && value) cfg.excludedRepositories = [...new Set([...cfg.excludedRepositories, value])];
     else if (key === 'unexclude' && value) cfg.excludedRepositories = cfg.excludedRepositories.filter((p) => p !== value);
     else {

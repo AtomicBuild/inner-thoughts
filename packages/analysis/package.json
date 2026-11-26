@@ -6,5 +6,5 @@
   "types": "./src/index.ts",
   "exports": { ".": "./src/index.ts" },
   "scripts": { "build": "tsc -b" },
-  "dependencies": { "@inner-thoughts/core": "workspace:*", "@inner-thoughts/redaction": "workspace:*", "@inner-thoughts/store": "workspace:*" }
+  "dependencies": { "@inner-thoughts/core": "workspace:*", "@inner-thoughts/redaction": "workspace:*", "@inner-thoughts/store": "workspace:*", "zod": "^4.6.7" }
 }

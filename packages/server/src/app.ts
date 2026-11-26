@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { Hono } from 'hono';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { computeSignals, renderAsset, createRunner } from '@inner-thoughts/analysis';
+import { computeSignals, renderAsset, isAnalysisSupported } from '@inner-thoughts/analysis';
 import { loadConfig, saveConfig, type Config, type Store } from '@inner-thoughts/store';
 import type { Approval, Feedback } from '@inner-thoughts/core';
 import { startWorker, type WorkerHandle } from './worker.js';
@@ -36,7 +36,7 @@ export function createApp(opts: ServerOptions): { app: Hono; worker: WorkerHandl
 
   app.get('/api/status', (c) => {
     const cfg = loadConfig();
-    return c.json({ sessions: store.listSessions().length, jobs: store.countJobs('analyze'), analyzing: worker?.current() ?? null, consent: cfg.consent.externalAnalysis, runner: 'automatic' });
+    return c.json({ sessions: store.listSessions().length, jobs: store.countJobs('analyze'), analyzing: worker?.current() ?? null, consent: cfg.consent.externalAnalysis });
   });
 
   app.get('/api/config', (c) => c.json(publicConfig(loadConfig())));
@@ -49,6 +49,9 @@ export function createApp(opts: ServerOptions): { app: Hono; worker: WorkerHandl
     const cfg = loadConfig();
     if (body.consent !== undefined) {
       if (typeof body.consent !== 'boolean') return c.json({ error: 'Consent must be true or false.' }, 400);
+      // Turning consent off cancels queued analyses; turning it on keeps the
+      // queue `init` prepared for that moment.
+      if (cfg.consent.externalAnalysis && !body.consent) store.cancelPendingJobs('analyze');
       cfg.consent.externalAnalysis = body.consent;
     }
     if (body.excludedRepositories !== undefined) {
@@ -81,8 +84,7 @@ export function createApp(opts: ServerOptions): { app: Hono; worker: WorkerHandl
     if (!session) return c.json({ error: 'not found' }, 404);
     const cfg = loadConfig();
     if (!cfg.consent.externalAnalysis) return c.json({ error: 'Enable external analysis consent in Settings first.' }, 409);
-    try { createRunner({ agent: session.agent }); }
-    catch (error) { return c.json({ error: (error as Error).message }, 400); }
+    if (!isAnalysisSupported(session.agent)) return c.json({ error: `Analysis is not supported for agent "${session.agent}" yet.` }, 400);
     const latest = store.latestAnalysisJob(id);
     if (latest?.status === 'pending' || latest?.status === 'running') return c.json({ queued: true });
     store.enqueue('analyze', { sessionId: id, force: true });
