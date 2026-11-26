@@ -4,3 +4,4 @@ export { analyzeSession, type AnalysisResult } from './pipeline.js';
 export { createRunner, type LlmRunner, type LlmRequest, type LlmResponse } from './runner.js';
 export { renderJournal } from './render.js';
 export { renderAsset } from './assets.js';
+export { estimateBackfill, queueBackfill, analysisCostPerSession, type BackfillEstimate, type BackfillOption } from './backfill.js';
