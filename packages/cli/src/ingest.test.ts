@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openStore, type Store } from '@inner-thoughts/store';
+import { JournalEntry, Observation, Recommendation } from '@inner-thoughts/core';
 import { ingest } from './ingest.js';
 
 const claudeFixtures = path.join(import.meta.dirname, '..', '..', 'adapter-claude-code', 'src', '__fixtures__', 'projects');
@@ -44,17 +45,36 @@ describe('ingest', () => {
   });
 });
 
+function writeRollout(file: string, firstPrompt: string, ids = { user: 'u1', assistant: 'a1' }) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const at = (second: number) => `2026-11-01T10:00:0${second}.000Z`;
+  const message = (id: string, role: string, type: string, text: string, second: number) =>
+    ({ type: 'response_item', timestamp: at(second), payload: { type: 'message', id, role, content: [{ type, text }] } });
+  fs.writeFileSync(file, [
+    { type: 'session_meta', timestamp: at(0), payload: { id: 'codex-1', cwd: '/work/app', timestamp: at(0) } },
+    message(ids.user, 'user', 'input_text', firstPrompt, 1),
+    message(ids.assistant, 'assistant', 'output_text', 'Done', 2),
+  ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+}
+
 function codexRollout(firstPrompt: string) {
   const home = tmp('codex-home-');
   const file = path.join(home, 'sessions', '2026', '11', '01', 'rollout.jsonl');
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const at = (second: number) => `2026-11-01T10:00:0${second}.000Z`;
-  fs.writeFileSync(file, [
-    { type: 'session_meta', timestamp: at(0), payload: { id: 'codex-1', cwd: '/work/app', timestamp: at(0) } },
-    { type: 'response_item', timestamp: at(1), payload: { type: 'message', id: 'u1', role: 'user', content: [{ type: 'input_text', text: firstPrompt }] } },
-    { type: 'response_item', timestamp: at(2), payload: { type: 'message', id: 'a1', role: 'assistant', content: [{ type: 'output_text', text: 'Done' }] } },
-  ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  writeRollout(file, firstPrompt);
   return { home, file };
+}
+
+// A journal entry and an approved lesson citing the session's current events.
+function analyzeWithEvidence(s: Store, sessionId: string) {
+  const evidence = s.getEvents(sessionId).map((e) => e.id);
+  const journal = JournalEntry.parse({ id: 'j1', sessionId, task: 'Fix login', successes: [{ text: 'Fixed', evidence }],
+    friction: [], improvements: [], learning: 'Check first' });
+  s.saveAnalysis(sessionId, {
+    observations: [Observation.parse({ id: 'o1', sessionId, category: 'effective-practice', description: 'Ran tests', evidence, confidence: 0.9 })],
+    journal,
+    recommendations: [Recommendation.parse({ id: 'r1', journalEntryId: 'j1', proposedAction: 'Run tests first', assetType: 'checklist', approval: 'approved' })],
+    runs: [],
+  });
 }
 
 describe('ingest of Codex sessions', () => {
@@ -68,6 +88,32 @@ describe('ingest of Codex sessions', () => {
     fs.appendFileSync(file, JSON.stringify({ type: 'response_item', timestamp: '2026-11-01T10:00:03.000Z',
       payload: { type: 'message', id: 'u2', role: 'user', content: [{ type: 'input_text', text: 'Thanks' }] } }) + '\n');
     expect(ingest(s, { agent: 'codex', codexHome: home })).toMatchObject({ ingested: 1, skipped: 0 });
+  });
+
+  it('warns when new event ids orphan journal evidence, and keeps the journal and approved lessons', () => {
+    const { home, file } = codexRollout('Fix login');
+    const s = store();
+    ingest(s, { agent: 'codex', codexHome: home });
+    analyzeWithEvidence(s, 'codex-1');
+    writeRollout(file, 'Fix login', { user: 'u1-migrated', assistant: 'a1-migrated' }); // same session, new event ids
+    const r = ingest(s, { agent: 'codex', codexHome: home });
+    expect(r.ingested).toBe(1);
+    expect(r.warnings).toHaveLength(1);
+    expect(r.warnings[0]).toMatch(/^session codex-1: 2 journal evidence link\(s\) no longer match/);
+    expect(s.getEvents('codex-1').map((e) => e.id)).toEqual(['codex:codex-1:u1-migrated', 'codex:codex-1:a1-migrated']);
+    expect(s.getJournal('codex-1')!.recommendations).toMatchObject([{ id: 'r1', approval: 'approved' }]);
+  });
+
+  it('does not warn when a session grows and its existing event ids stay the same', () => {
+    const { home, file } = codexRollout('Fix login');
+    const s = store();
+    ingest(s, { agent: 'codex', codexHome: home });
+    analyzeWithEvidence(s, 'codex-1');
+    fs.appendFileSync(file, JSON.stringify({ type: 'response_item', timestamp: '2026-11-01T10:00:03.000Z',
+      payload: { type: 'message', id: 'u2', role: 'user', content: [{ type: 'input_text', text: 'Thanks' }] } }) + '\n');
+    const r = ingest(s, { agent: 'codex', codexHome: home });
+    expect(r.ingested).toBe(1);
+    expect(r.warnings).toEqual([]);
   });
 
   it('reports unreadable Codex lines as an import warning', () => {

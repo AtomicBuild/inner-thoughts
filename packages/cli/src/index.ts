@@ -293,7 +293,7 @@ program
       store.close();
       for (const w of r.warnings) log(`session-end warning: ${w}`);
       log(`session-end ${payload.session_id}: ingested ${r.ingested}, queued ${r.queued}`);
-      if (r.queued) {
+      if (r.queued && cfg.consent.externalAnalysis) {
         const out = fs.openSync(logPath, 'a');
         const child = spawn(process.argv[0], [process.argv[1], 'work'], { detached: true, stdio: ['ignore', out, out], env: { ...process.env, INNER_THOUGHTS_HOOK_ACTIVE: '1' } });
         child.unref();

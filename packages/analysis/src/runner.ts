@@ -199,6 +199,62 @@ function parseCodexEvents(out: string): CodexEvent[] {
     });
 }
 
+// The transcript under analysis is untrusted text, so the analysis run gets no
+// tools: Codex has no single switch for that, so each documented one is set.
+// The read-only sandbox stays as a second line of defence. The user's config is
+// still loaded (for the model and provider), which is why MCP servers configured
+// there are disabled one by one. Project config is not loaded: the run happens in
+// an empty temporary directory that Codex does not trust.
+const CODEX_NO_TOOLS = [
+  'features.shell_tool=false',
+  'features.apps=false',
+  'features.view_image=false',
+  'features.multi_agent=false',
+  'web_search="disabled"',
+];
+
+// `-c` keys are dotted paths, so only plain ids can be addressed safely.
+const PLAIN_ID = /^[A-Za-z0-9_-]+$/;
+
+// Segments of a TOML dotted key; quoted segments may themselves contain dots.
+function keySegments(key: string): string[] {
+  return [...key.matchAll(/\s*(?:"([^"]*)"|'([^']*)'|([^.\s"']+))\s*(?:\.|$)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+}
+
+// MCP server ids declared in the user's Codex config, as `[mcp_servers.<id>]`
+// tables (including sub-tables such as `[mcp_servers.<id>.env]`) or as keys of
+// an `[mcp_servers]` table.
+export function codexMcpServerIds(configToml: string): string[] {
+  const ids = new Set<string>();
+  let inServersTable = false;
+  for (const raw of configToml.split('\n')) {
+    const line = raw.replace(/#.*$/, '').trim();
+    const header = /^\[\s*([^\]]+?)\s*\]$/.exec(line);
+    if (header) {
+      const parts = keySegments(header[1]);
+      inServersTable = parts.length === 1 && parts[0] === 'mcp_servers';
+      if (parts[0] === 'mcp_servers' && parts[1]) ids.add(parts[1]);
+      continue;
+    }
+    const key = inServersTable ? /^["']?([^"'=\s]+)["']?\s*=/.exec(line) : null;
+    if (key) ids.add(key[1]);
+  }
+  return [...ids];
+}
+
+function codexConfigOverrides(home = process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex')): string[] {
+  let config = '';
+  try {
+    config = fs.readFileSync(path.join(home, 'config.toml'), 'utf8');
+  } catch {
+    /* no user config: no MCP servers to disable */
+  }
+  const servers = codexMcpServerIds(config)
+    .filter((id) => PLAIN_ID.test(id))
+    .map((id) => `mcp_servers.${id}.enabled=false`);
+  return [...CODEX_NO_TOOLS, ...servers].flatMap((override) => ['-c', override]);
+}
+
 class CodexCliRunner implements LlmRunner {
   kind = 'codex-cli';
   constructor(private logDir?: string) {}
@@ -215,7 +271,7 @@ class CodexCliRunner implements LlmRunner {
       // being imported again. Do not pass --model: Codex resolves its own default.
       const out = await runCli('codex', [
         'exec', '--json', '--ephemeral', '--skip-git-repo-check',
-        '--sandbox', 'read-only', '--output-schema', schema, '-',
+        '--sandbox', 'read-only', ...codexConfigOverrides(), '--output-schema', schema, '-',
       ], prompt, dir);
       let answer = '';
       let completed = false;

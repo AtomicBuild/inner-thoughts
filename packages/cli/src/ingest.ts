@@ -71,6 +71,19 @@ function codexSources(home: string | undefined, warn: (message: string) => void)
   }));
 }
 
+// Event ids cited by the session's journal and observations that the new events no longer contain.
+function staleEvidence(store: Store, sessionId: string, events: Event[]): number {
+  const journal = store.getJournal(sessionId);
+  if (!journal) return 0;
+  const { entry, observations } = journal;
+  const cited = new Set([
+    ...[...entry.successes, ...entry.friction, ...entry.improvements].flatMap((f) => f.evidence),
+    ...observations.flatMap((o) => o.evidence),
+  ]);
+  const current = new Set(events.map((e) => e.id));
+  return [...cited].filter((id) => !current.has(id)).length;
+}
+
 function redactEvent(e: Event): { event: Event; hits: number } {
   const content = redact(e.content);
   const input = e.toolInput ? redact(e.toolInput) : null;
@@ -144,6 +157,14 @@ export function ingest(store: Store, opts: IngestOptions = {}): IngestResult {
       events.push(r.event);
     }
     const isNew = !store.hasSession(parsed.session.id);
+    const stale = isNew ? 0 : staleEvidence(store, parsed.session.id, events);
+    if (stale) {
+      // Event ids change when Codex migrates a rollout into its history database.
+      // Re-analysis is left to the developer: it replaces the session's recommendations,
+      // including approved lessons.
+      warn(`session ${parsed.session.id}: ${stale} journal evidence link(s) no longer match the imported transcript. `
+        + 'Re-analyze to refresh them (this replaces the session\'s recommendations).');
+    }
     store.upsertSession(parsed.session, events);
     store.setCheckpoint(src.checkpointKey, fp);
     if (opts.autoAnalyzeDays !== undefined && Date.parse(parsed.session.endedAt) >= Date.now() - opts.autoAnalyzeDays * 86400000) {

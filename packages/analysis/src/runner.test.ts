@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
-import { createRunner, isAnalysisSupported } from './runner.js';
+import { codexMcpServerIds, createRunner, isAnalysisSupported } from './runner.js';
 import { addCost, formatCost } from './cost.js';
 import { SCHEMA as observationsSchema } from './prompts/observations.v1.js';
 import { SCHEMA as journalSchema } from './prompts/journal.v1.js';
@@ -67,6 +67,27 @@ describe('source CLI runners', () => {
     mockCli(events.map((e) => JSON.stringify(e)).join('\n'));
     const result = await createRunner({ agent: 'codex' }).complete(request);
     expect(result).toMatchObject({ json: { observations: [] }, model: 'codex-configured', tokensIn: 0, tokensOut: 7 });
+  });
+
+  it('runs Codex analysis with tools, web search, apps and every configured MCP server disabled', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home-')); dirs.push(home);
+    fs.writeFileSync(path.join(home, 'config.toml'), [
+      'model = "gpt-configured"',
+      '[mcp_servers.docs]', 'command = "docs-mcp"',
+      '[mcp_servers.docs.env]', 'TOKEN = "x"',
+      '[mcp_servers."has.dot"]', 'command = "x"',
+    ].join('\n'));
+    vi.stubEnv('CODEX_HOME', home);
+    let args: string[] = [];
+    mockCli(codexOutput({ observations: [] }), { inspect: (a) => { args = a; } });
+    await createRunner({ agent: 'codex' }).complete(request);
+    const overrides = args.flatMap((arg, i) => (args[i - 1] === '-c' ? [arg] : []));
+    expect(overrides).toEqual([
+      'features.shell_tool=false', 'features.apps=false', 'features.view_image=false', 'features.multi_agent=false',
+      'web_search="disabled"', 'mcp_servers.docs.enabled=false',
+    ]);
+    expect(args).toContain('read-only');
+    expect(args).not.toContain('--ignore-user-config'); // the configured model and provider still apply
   });
 
   it('rejects a Claude result that is not an object', async () => {
