@@ -31,7 +31,7 @@ export function startWorker(store: Store, log: (m: string) => void, intervalMs =
         store.finishJob(job.id);
       } else {
         log(`analyzing ${sessionId.slice(0, 8)} ${session.title ?? ''}`);
-        const runner = createRunner({ agent: session.agent, logDir: path.join(defaultDataDir(), 'outbound') });
+        const runner = createRunner({ agent: session.agent, logDir: path.join(defaultDataDir(), 'outbound'), claudeModel: cfg.claudeModel });
         const r = await analyzeSession(store, sessionId, { runner });
         log(`done ${sessionId.slice(0, 8)}: ${r.observations.length} observations, ${r.costUsd === null ? 'cost not reported by provider' : `$${r.costUsd.toFixed(3)}`}`);
         store.finishJob(job.id);

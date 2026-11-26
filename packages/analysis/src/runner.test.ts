@@ -76,6 +76,14 @@ describe('source CLI runners', () => {
     for (const file of fs.readdirSync(dir)) expect(fs.readFileSync(path.join(dir, file), 'utf8')).not.toContain(key);
   });
 
+  it.each([[undefined], ['default'], ['sonnet']])('passes --model only when a Claude model is pinned (%s)', async (claudeModel) => {
+    mockCli(JSON.stringify({ structured_output: { observations: [] }, modelUsage: { 'claude-sonnet-5-5': {} } }));
+    await createRunner({ agent: 'claude-code', claudeModel }).complete(request);
+    const args = vi.mocked(spawn).mock.calls[0][1] as string[];
+    if (claudeModel === 'sonnet') expect(args.slice(args.indexOf('--model'), args.indexOf('--model') + 2)).toEqual(['--model', 'sonnet']);
+    else expect(args).not.toContain('--model');
+  });
+
   it.each([true, false])('parses Claude structured output or legacy result without overriding the model (%s)', async (structured) => {
     mockCli(JSON.stringify({ [structured ? 'structured_output' : 'result']: structured ? { observations: [] } : '{"observations":[]}', modelUsage: { 'configured-claude': {} }, usage: { input_tokens: 10, cache_read_input_tokens: 20, output_tokens: 5 } }));
     const result = await createRunner({ agent: 'claude-code' }).complete(request);

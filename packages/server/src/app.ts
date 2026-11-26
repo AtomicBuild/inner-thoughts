@@ -44,7 +44,7 @@ export function createApp(opts: ServerOptions): { app: Hono; worker: WorkerHandl
     let body: Record<string, unknown>;
     try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON settings.' }, 400); }
     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some((key) => !['consent', 'excludedRepositories'].includes(key))) {
-      return c.json({ error: 'Unsupported settings. Analysis uses the session provider’s CLI login and configured model.' }, 400);
+      return c.json({ error: 'Unsupported settings. Analysis uses the session provider’s CLI login; set claudeModel in config.json.' }, 400);
     }
     const cfg = loadConfig();
     if (body.consent !== undefined) {

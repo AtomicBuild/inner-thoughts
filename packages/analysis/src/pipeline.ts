@@ -1,5 +1,5 @@
 // Session analysis: signals → observations → journal + recommendations.
-// Both model stages inherit the source CLI’s configured model.
+// Both model stages use the runner's model (see RunnerConfig.claudeModel).
 // Runs after the session ended; nothing here is on the developer's critical path.
 import { randomUUID } from 'node:crypto';
 import type { Event, JournalEntry, Observation, Recommendation, Session } from '@inner-thoughts/core';

@@ -1,5 +1,7 @@
-// Analysis reuses the source agent's CLI authentication and configured model.
-// No API clients, credentials, or model overrides are managed by this app.
+// Analysis reuses the source agent's CLI authentication. No API clients or
+// credentials are managed by this app. Claude analysis can pin a model alias
+// (config `claudeModel`) so cost per session does not depend on the user's
+// interactive default; Codex always resolves its own default.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -17,7 +19,12 @@ export interface LlmResponse {
   costUsd: number | null;
 }
 export interface LlmRunner { kind: string; complete(req: LlmRequest): Promise<LlmResponse> }
-export interface RunnerConfig { agent: string; logDir?: string }
+export interface RunnerConfig {
+  agent: string;
+  logDir?: string;
+  // Passed as `claude --model`; undefined or "default" inherits the CLI's model.
+  claudeModel?: string;
+}
 
 function prepare(raw: LlmRequest, dir?: string): LlmRequest {
   const req = { ...raw, system: redact(raw.system).text, user: redact(raw.user).text };
@@ -71,11 +78,12 @@ function parseObject(text: string, provider: string): unknown {
 
 class ClaudeCliRunner implements LlmRunner {
   kind = 'claude-cli';
-  constructor(private logDir?: string) {}
+  constructor(private logDir?: string, private model?: string) {}
   async complete(raw: LlmRequest): Promise<LlmResponse> {
     const req = prepare(raw, this.logDir);
+    const model = this.model && this.model !== 'default' ? ['--model', this.model] : [];
     const out = await run('claude', [
-      '-p', '--output-format', 'json', '--no-session-persistence', '--tools', '',
+      '-p', '--output-format', 'json', '--no-session-persistence', '--tools', '', ...model,
       '--system-prompt', req.system, '--json-schema', JSON.stringify(req.schema),
     ], req.user);
     const res = parseObject(out, 'Claude') as {
@@ -144,6 +152,6 @@ class CodexCliRunner implements LlmRunner {
 
 export function createRunner(cfg: RunnerConfig): LlmRunner {
   if (cfg.agent === 'codex') return new CodexCliRunner(cfg.logDir);
-  if (cfg.agent === 'claude-code') return new ClaudeCliRunner(cfg.logDir);
+  if (cfg.agent === 'claude-code') return new ClaudeCliRunner(cfg.logDir, cfg.claudeModel);
   throw new Error(`Analysis is not supported for agent "${cfg.agent}" yet.`);
 }

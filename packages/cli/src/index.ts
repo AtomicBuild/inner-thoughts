@@ -153,7 +153,7 @@ program
         return;
       }
       const useLlm = cfg.consent.externalAnalysis && !opts.signalsOnly;
-      const runner = useLlm ? createRunner({ agent: match[0].agent, logDir: path.join(defaultDataDir(), 'outbound') }) : null;
+      const runner = useLlm ? createRunner({ agent: match[0].agent, logDir: path.join(defaultDataDir(), 'outbound'), claudeModel: cfg.claudeModel }) : null;
       if (!useLlm) console.error('external analysis is off (run `inner-thoughts config consent on`); computing signals only');
       const result = await analyzeSession(store, id, { runner, log: (m) => console.error(`· ${m}`) });
       console.log(renderJournal(result, store.getEvents(id)));
@@ -277,7 +277,7 @@ program
         continue;
       }
       try {
-        const runner = createRunner({ agent: session.agent, logDir: path.join(defaultDataDir(), 'outbound') });
+        const runner = createRunner({ agent: session.agent, logDir: path.join(defaultDataDir(), 'outbound'), claudeModel: cfg.claudeModel });
         const r = await analyzeSession(store, sessionId, { runner });
         console.log(`${new Date().toISOString()} analyzed ${sessionId.slice(0, 8)} ${session.title ?? ''}: ${r.observations.length} observations, ${r.costUsd === null ? 'cost not reported by provider' : `$${r.costUsd.toFixed(3)}`}`);
         store.finishJob(job.id);
@@ -331,7 +331,7 @@ program
     let changed = 0;
     let cost: number | null = 0;
     for (const agent of new Set(rows.map((row) => row.agent))) {
-      const runner = createRunner({ agent, logDir: path.join(defaultDataDir(), 'outbound') });
+      const runner = createRunner({ agent, logDir: path.join(defaultDataDir(), 'outbound'), claudeModel: cfg.claudeModel });
       const providerRows = rows.filter((row) => row.agent === agent);
       for (let i = 0; i < providerRows.length; i += 50) {
         const batch = providerRows.slice(i, i + 50);
