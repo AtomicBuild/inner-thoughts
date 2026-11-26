@@ -43,6 +43,9 @@ What `init` does, asking before each step:
 2. Shows the `SessionEnd` hook it wants to add to `~/.claude/settings.json`, and writes it only if you say yes (a backup is kept). With the hook, every Claude Code session is imported and analyzed when it ends.
 3. Asks for **analysis consent** (off by default, see [Privacy](#-privacy)).
 4. Imports the sessions already on your machine.
+5. With consent on, asks how much history to analyze now: real time only, or the last 7, 14 or 30 days.
+   Each option shows how many sessions it covers and what it uses, as a share of what you used in
+   Claude Code in that period (plan limits are not published) and in dollars at API prices.
 
 > [!TIP]
 > Prefer the global install over `npx`. The hook and the Claude Code mod call the `inner-thoughts`
@@ -86,7 +89,7 @@ gives you the text to copy; where it goes is up to you.
 
 | Command | What it does |
 |---|---|
-| `inner-thoughts init` | Set up the store, the Claude Code hook and analysis consent. `-y` accepts the defaults, `--consent on\|off`, `--no-hook`. |
+| `inner-thoughts init` | Set up the store, the Claude Code hook and analysis consent. `-y` accepts the defaults, `--consent on\|off`, `--no-hook`, `--backfill 0\|7\|14\|30`. |
 | `inner-thoughts open` | Import new sessions, start the local UI and open the browser. `--port <n>`, `--no-browser`, `--no-ingest`. |
 | `inner-thoughts ingest` | Import new or changed sessions. `--agent claude-code\|codex\|all`, `--codex-home <dir>`, `--exclude <path...>`, `--no-analyze`. |
 | `inner-thoughts status` | List captured sessions with messages, tool calls, errors and tokens. |

@@ -2,7 +2,7 @@
 import { Command, Option } from 'commander';
 import * as path from 'node:path';
 import { openStore, defaultDataDir, loadConfig, saveConfig, configPath } from '@inner-thoughts/store';
-import { analyzeSession, createRunner, renderAsset, renderJournal } from '@inner-thoughts/analysis';
+import { analyzeSession, createRunner, estimateBackfill, queueBackfill, renderAsset, renderJournal, type BackfillEstimate } from '@inner-thoughts/analysis';
 import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
 import { startServer } from '@inner-thoughts/server';
@@ -149,13 +149,45 @@ async function ask(question: string, def: boolean): Promise<boolean> {
   return a === '' ? def : a === 'y' || a === 'yes';
 }
 
+async function choose(question: string, choices: number[], def: number): Promise<number> {
+  if (!process.stdin.isTTY) return def;
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    for (;;) {
+      const a = (await rl.question(`${question} [${def}] `)).trim();
+      if (a === '') return def;
+      if (choices.includes(Number(a))) return Number(a);
+      console.log(`choose one of: ${choices.join(', ')}`);
+    }
+  } finally { rl.close(); }
+}
+
+const usd = (n: number) => `US$ ${n < 0.01 ? n.toFixed(3) : n.toFixed(2)}`;
+const pct = (n: number | null) => n === null ? null : n < 0.1 ? '<0.1%' : `${n.toFixed(1)}%`;
+
+// Each line leads with the share of the developer's own usage (plan limits are
+// not published), with the API-price cost as the fallback and for reference.
+function printBackfill(e: BackfillEstimate): void {
+  console.log('\nAnalyze past sessions now? Analysis runs through your Claude Code login and counts toward the same plan limits.');
+  console.log('Percentages compare it with what you used in Claude Code in the same period.');
+  const each = pct(e.perSessionSharePct);
+  console.log(`   0) Real time only: each new session as it ends (${each ? `~${each} of an average session, ` : ''}~${usd(e.perSessionUsd)} each)`);
+  for (const o of e.options) {
+    const share = pct(o.sharePct);
+    const codex = o.codexSessions ? ` + ${o.codexSessions} Codex (Codex plan, cost not reported)` : '';
+    console.log(`  ${String(o.days).padStart(2)}) Last ${o.days} days: ${o.claudeSessions} sessions${codex}, ${share ? `~${share} of your usage in that period (~${usd(o.costUsd)})` : `~${usd(o.costUsd)}`}`);
+  }
+  console.log('A backfill runs all at once, so it uses one 5-hour window. Trivial and already analyzed sessions are skipped.');
+}
+
 program
   .command('init')
   .description('Set up the local store, the Claude Code hook and analysis consent')
   .option('-y, --yes', 'accept defaults without asking (hook on, consent unchanged)')
   .option('--consent <on|off>', 'set analysis consent without asking')
   .option('--no-hook', 'do not install the Claude Code hook')
-  .action(async (opts: { yes?: boolean; consent?: string; hook: boolean }) => {
+  .option('--backfill <days>', 'past sessions to analyze now: 0 (real time only), 7, 14 or 30')
+  .action(async (opts: { yes?: boolean; consent?: string; hook: boolean; backfill?: string }) => {
     const dir = defaultDataDir();
     const store = openStore();
     const cfg = loadConfig();
@@ -174,14 +206,40 @@ program
 
     if (opts.consent === 'on' || opts.consent === 'off') cfg.consent.externalAnalysis = opts.consent === 'on';
     else if (!opts.yes) {
-      console.log(`\nJournal entries need a model. With consent, redacted session digests are sent through the session provider’s CLI login and configured model. Everything sent is logged in ${path.join(dir, 'outbound')}.`);
+      console.log(`\nJournal entries need a model. With consent, redacted session digests are sent through the session provider’s CLI login (Claude Code analysis uses the "${cfg.claudeModel}" model; set claudeModel in config.json). Everything sent is logged in ${path.join(dir, 'outbound')}.`);
       cfg.consent.externalAnalysis = await ask('Enable analysis?', cfg.consent.externalAnalysis);
     }
     saveConfig(cfg);
     console.log(`analysis consent: ${cfg.consent.externalAnalysis ? 'on' : 'off'}`);
 
-    const r = ingest(store, { excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: cfg.autoAnalyzeDays });
-    console.log(`imported ${r.ingested} sessions (${r.queued} recent ones queued for analysis, ${r.redactions} redactions)`);
+    const windows = [...new Set([7, 14, 30, cfg.autoAnalyzeDays])].filter((d) => d > 0).sort((a, b) => a - b);
+    const backfill = opts.backfill === undefined ? undefined : Number(opts.backfill);
+    if (backfill !== undefined && ![0, ...windows].includes(backfill)) {
+      console.error(`--backfill must be one of: ${[0, ...windows].join(', ')}`);
+      store.close();
+      process.exitCode = 1;
+      return;
+    }
+    if (!cfg.consent.externalAnalysis) {
+      // Without consent nothing runs; keep the default queue for when it is turned on.
+      const r = ingest(store, { excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: cfg.autoAnalyzeDays });
+      console.log(`imported ${r.ingested} sessions (${r.queued} recent ones queued for analysis, ${r.redactions} redactions)`);
+    } else {
+      const r = ingest(store, { excludedRepositories: cfg.excludedRepositories });
+      console.log(`imported ${r.ingested} sessions (${r.redactions} redactions)`);
+      const estimate = estimateBackfill(store, { windows, claudeModel: cfg.claudeModel });
+      let days = backfill;
+      if (days === undefined) {
+        if (opts.yes) days = cfg.autoAnalyzeDays;
+        else {
+          printBackfill(estimate);
+          days = await choose('Backfill', [0, ...windows], cfg.autoAnalyzeDays);
+        }
+      }
+      const option = estimate.options.find((o) => o.days === days);
+      const queued = option ? queueBackfill(store, option) : 0;
+      console.log(days === 0 ? 'real time only: new sessions are analyzed as they end' : `${queued} sessions from the last ${days} days queued for analysis`);
+    }
     store.close();
     console.log('\nNext: `inner-thoughts open` to browse the journal.');
   });

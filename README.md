@@ -27,7 +27,9 @@ The user guide published to npm is [packages/cli/README.md](packages/cli/README.
 
 `init` creates `~/.inner-thoughts/`, shows the `SessionEnd` hook it wants to add
 to `~/.claude/settings.json` and asks before writing it (a backup is kept),
-asks for analysis consent, and imports your existing sessions.
+asks for analysis consent, and imports your existing sessions. With consent on,
+it asks how much of your history to analyze now (see
+[Usage and cost](#usage-and-cost)).
 
 ```bash
 inner-thoughts open        # import new sessions, start the local UI, open the browser
@@ -139,8 +141,25 @@ not report cost.
 On the pilot this was about 0.3% of the API-equivalent usage of the same
 Claude Code sessions. For lighter use (shorter sessions on Sonnet) expect a few
 percent. A backfill spends it all at once, in one 5-hour window, so run it when
-you are not working. By default only sessions that ended in the last
-`autoAnalyzeDays` (7) days are queued on import.
+you are not working.
+
+**Backfill on install.** With consent on, `init` imports every session and then
+asks what to analyze now, with an estimate built from your own history:
+
+```
+   0) Real time only: each new session as it ends (~0.6% of an average session, ~US$ 0.07 each)
+   7) Last 7 days: 60 sessions, ~0.8% of your usage in that period (~US$ 4.20)
+  14) Last 14 days: 93 sessions, ~0.6% of your usage in that period (~US$ 6.51)
+  30) Last 30 days: 237 sessions, ~0.5% of your usage in that period (~US$ 16.59)
+```
+
+The percentage is the analysis cost divided by the API-price equivalent of your
+Claude Code sessions in the same window (from the token usage in the
+transcripts). Plan limits are not published, so it is relative to your own
+usage, not to the plan. Counts skip trivial and already analyzed sessions;
+Codex sessions are listed apart because they use the Codex plan. The default is
+`autoAnalyzeDays` (7); `--backfill 0|7|14|30` answers without asking. Older
+sessions can still be analyzed one by one from the UI or with `analyze <id>`.
 
 **Model.** Claude analysis runs `claude -p --model <claudeModel>` so the cost does
 not depend on your interactive default (Opus or Fable would cost 2x to 5x more).
