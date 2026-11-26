@@ -12,4 +12,4 @@ export {
   type Job,
   type CategoryCount,
 } from './store.js';
-export { loadConfig, saveConfig, configPath, DEFAULT_CONFIG, type Config } from './config.js';
+export { loadConfig, saveConfig, setConsent, configPath, ConfigError, DEFAULT_CONFIG, type Config } from './config.js';

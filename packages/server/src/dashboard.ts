@@ -6,6 +6,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isCorrection } from '@inner-thoughts/analysis';
 import { defaultDataDir, type Store } from '@inner-thoughts/store';
+import { currentMondayUtc } from './reflect.js';
 
 export interface DashboardWeek {
   weekStart: string;
@@ -42,9 +43,7 @@ export function buildDashboard(store: Store, opts: { repository: string | null; 
   const db = store.db;
   const repo = opts.repository;
   const n = Math.min(26, Math.max(4, opts.weeks ?? 8));
-  const now = new Date();
-  const day = (now.getUTCDay() + 6) % 7;
-  const monday = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - day);
+  const monday = currentMondayUtc();
   const since = new Date(monday - (n - 1) * 7 * 86400000).toISOString();
   const weekOf = (iso: string) => {
     const t = Date.parse(iso);

@@ -12,10 +12,17 @@ export interface Reflection {
   text: string;
 }
 
-export function weeklyReflection(store: Store, weeksAgo = 0): Reflection {
-  const now = new Date();
-  const day = (now.getUTCDay() + 6) % 7;
-  const monday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - day) - weeksAgo * 7 * 86400000);
+export const WEEK_MS = 7 * 86_400_000;
+
+// Monday 00:00 UTC of the current week (ms since epoch). Shared by every weekly view.
+export function currentMondayUtc(now = new Date()): number {
+  const day = (now.getUTCDay() + 6) % 7; // Monday = 0
+  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - day);
+}
+
+// `repository` null = every repository.
+export function weeklyReflection(store: Store, weeksAgo = 0, repository: string | null = null): Reflection {
+  const monday = new Date(currentMondayUtc() - weeksAgo * WEEK_MS);
   const since = monday.toISOString();
   const until = new Date(monday.getTime() + 7 * 86400000).toISOString();
   const prevSince = new Date(monday.getTime() - 7 * 86400000).toISOString();
@@ -30,8 +37,8 @@ export function weeklyReflection(store: Store, weeksAgo = 0): Reflection {
     }
     return m;
   };
-  const cur = agg(store.observationCounts(since, until));
-  const prev = agg(store.observationCounts(prevSince, since));
+  const cur = agg(store.observationCounts(since, until, repository));
+  const prev = agg(store.observationCounts(prevSince, since, repository));
   const top = [...cur.entries()]
     .filter(([c]) => c !== 'effective-practice')
     .sort((a, b) => b[1].count - a[1].count)
@@ -42,10 +49,11 @@ export function weeklyReflection(store: Store, weeksAgo = 0): Reflection {
       previous: prev.get(category)?.count ?? 0,
       rootCause: [...e.causes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '?',
     }));
-  const recs = store.listRecommendations();
+  const repoOf = repository === null ? null : new Map(store.listSessions().map((s) => [s.id, s.repository]));
+  const recs = store.listRecommendations().filter((r) => repoOf === null || repoOf.get(r.sessionId) === repository);
   const approvedNotCompleted = recs.filter((r) => r.approval === 'approved' && r.feedback !== 'completed').map((r) => ({ id: r.id, proposedAction: r.proposedAction, title: r.title }));
-  const sessions = store.sessionCountBetween(since, until);
-  const previousSessions = store.sessionCountBetween(prevSince, since);
+  const sessions = store.sessionCountBetween(since, until, repository);
+  const previousSessions = store.sessionCountBetween(prevSince, since, repository);
 
   const lines = [`Week of ${since.slice(0, 10)}: ${sessions} sessions (previous week ${previousSessions}).`];
   if (top.length === 0) lines.push('No friction observations recorded this week.');

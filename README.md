@@ -26,17 +26,19 @@ inner-thoughts init
 The user guide published to npm is [packages/cli/README.md](packages/cli/README.md).
 
 `init` creates `~/.inner-thoughts/`, shows the `SessionEnd` hook it wants to add
-to `~/.claude/settings.json` and asks before writing it (a backup is kept),
-asks for analysis consent, and imports your existing sessions. With consent on,
-it asks how much of your history to analyze now (see
-[Usage and cost](#usage-and-cost)).
+to `~/.claude/settings.json` and asks before writing it (the original file is
+backed up once, and a file that is not valid JSON is left untouched), asks for
+analysis consent, and imports your existing sessions. With consent on, it asks
+how much of your history to analyze now (see [Usage and cost](#usage-and-cost)).
+Without a terminal (a script, CI) it asks nothing: the hook needs `--yes` and a
+backfill needs `--backfill <days>`.
 
 ```bash
 inner-thoughts open        # import new sessions, start the local UI, open the browser
 inner-thoughts status      # list captured sessions
 inner-thoughts analyze <id-prefix> [--force] [--signals-only]
 inner-thoughts reflect     # weekly reflection in the terminal
-inner-thoughts work        # process the analysis queue
+inner-thoughts work        # process the analysis queue (--retry-failed requeues failed ones)
 inner-thoughts hook status|install|uninstall
 inner-thoughts config consent on|off | exclude <path>
 ```
@@ -46,6 +48,7 @@ inner-thoughts config consent on|off | exclude <path>
 ```bash
 pnpm install
 pnpm test && pnpm typecheck
+pnpm check:mod          # the Claude Code mod: validate (types included) and its own tests
 pnpm --filter @inner-thoughts/web build
 pnpm cli open
 ```
@@ -91,6 +94,9 @@ Claude Code analysis pins a model alias (`claudeModel`, default `sonnet`, see
 [Usage and cost](#usage-and-cost)); Codex resolves its own configured model.
 Old `runner` and `models` settings are ignored.
 
+The local server only answers requests addressed to `127.0.0.1:<port>` or
+`localhost:<port>`, so other web pages cannot read the journal or change consent.
+
 1. Install the matching CLI and sign in using its normal login flow. It must be
    available on PATH or in its standard standalone installation directory
    (`~/.local/bin` on macOS/Linux). `CODEX_INSTALL_DIR` is also supported. For a different Codex
@@ -98,9 +104,18 @@ Old `runner` and `models` settings are ignored.
    `ingest --codex-home` changes only the import location.
 2. Enable external analysis in Settings (or `pnpm cli config consent on`).
 3. Open a session and click **Analyze**, or run `pnpm cli analyze <id-prefix>`.
-   Enabling consent alone does not queue previously imported sessions.
-4. Review the journal, recommendations, and Patterns after analysis completes.
-   Queued, running, and failed analyses are shown on the session page.
+   Nothing is queued while consent is off. Turning it on starts the automatic
+   queue from that moment (`analyzeSince` in `config.json`): only sessions that
+   end afterwards are analyzed on their own. Past sessions are analyzed only when
+   you ask, with `init --backfill <days>`, **Analyze**, or `analyze <id>`.
+4. Review the journal and recommendations after analysis completes.
+   Queued, running, and failed analyses are shown on the session page. A failed
+   analysis is retried up to three times; after a failure (often a usage limit)
+   the queue pauses instead of failing the remaining sessions.
+
+Re-analyzing a session keeps the approval and feedback of recommendations whose
+action is unchanged; edits to the entry's text are replaced. Sessions still being
+written are not queued until they end (or are idle for 10 minutes).
 
 Codex uses [non-interactive structured output](https://learn.chatgpt.com/docs/non-interactive-mode),
 a read-only sandbox, and an ephemeral session so analysis is not reimported.
@@ -128,9 +143,12 @@ The `cost_usd` recorded in `analyzer_runs` is the `total_cost_usd` the Claude CL
 reports: the API-price equivalent of the tokens used, not a charge. Codex does
 not report cost.
 
-**Per session.** Measured on the pilot with prompts v3 and `sonnet`: about
-**US$ 0.07 per session** (range US$ 0.04 to 0.12). Estimates for a backfill
-(pilot volume, about 3 sessions a day; scale by your own session count):
+**Per session.** Estimated at about **US$ 0.07 per session** with `sonnet`
+(range US$ 0.04 to 0.12). The measurement behind this figure is not yet recorded
+in the repository; the earlier pilot in `docs/pilot-baseline.md` (prompts v1,
+Haiku 4.5 and Sonnet 5) averaged US$ 0.27, and long sessions cost more because
+the digest grows with them. Estimates for a backfill (pilot volume; scale by
+your own session count):
 
 | Window  | Sessions | Estimated cost |
 | ------- | -------- | -------------- |
@@ -158,11 +176,16 @@ Claude Code sessions in the same window (from the token usage in the
 transcripts). Plan limits are not published, so it is relative to your own
 usage, not to the plan. Counts skip trivial and already analyzed sessions;
 Codex sessions are listed apart because they use the Codex plan. The default is
-`autoAnalyzeDays` (7); `--backfill 0|7|14|30` answers without asking. Older
+`autoAnalyzeDays` (7); `--backfill 0|7|14|30` answers without asking. Your
+answer is the whole backfill: analyses queued earlier are cancelled first, and
+afterwards only sessions that end after `init` are queued on their own. Older
 sessions can still be analyzed one by one from the UI or with `analyze <id>`.
 
-**Model.** Claude analysis runs `claude -p --model <claudeModel>` so the cost does
-not depend on your interactive default (Opus or Fable would cost 2x to 5x more).
+**Model.** Claude analysis runs `claude -p --safe-mode --model <claudeModel>` in
+an empty directory, so the cost does not depend on your interactive default (Opus
+or Fable would cost 2x to 5x more) and your `CLAUDE.md` files, hooks, plugins and
+MCP servers are not loaded into analysis calls. With `"default"` the backfill
+estimate still assumes Sonnet.
 Set it in `~/.inner-thoughts/config.json`:
 
 ```json

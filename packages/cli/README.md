@@ -40,7 +40,7 @@ That's it. `open` imports new sessions and opens the journal at <http://127.0.0.
 What `init` does, asking before each step:
 
 1. Creates `~/.inner-thoughts/`.
-2. Shows the `SessionEnd` hook it wants to add to `~/.claude/settings.json`, and writes it only if you say yes (a backup is kept). With the hook, every Claude Code session is imported and analyzed when it ends.
+2. Shows the `SessionEnd` hook it wants to add to `~/.claude/settings.json`, and writes it only if you say yes (the original is backed up once; a file that is not valid JSON is left untouched). With the hook, every Claude Code session is imported and analyzed when it ends.
 3. Asks for **analysis consent** (off by default, see [Privacy](#-privacy)).
 4. Imports the sessions already on your machine.
 5. With consent on, asks how much history to analyze now: real time only, or the last 7, 14 or 30 days.
@@ -89,12 +89,12 @@ gives you the text to copy; where it goes is up to you.
 
 | Command | What it does |
 |---|---|
-| `inner-thoughts init` | Set up the store, the Claude Code hook and analysis consent. `-y` accepts the defaults, `--consent on\|off`, `--no-hook`, `--backfill 0\|7\|14\|30`. |
+| `inner-thoughts init` | Set up the store, the Claude Code hook and analysis consent. `-y` accepts the defaults, `--consent on\|off`, `--no-hook`, `--backfill 0\|7\|14\|30`. Without a terminal it asks nothing: the hook needs `-y` and a backfill needs `--backfill`. |
 | `inner-thoughts open` | Import new sessions, start the local UI and open the browser. `--port <n>`, `--no-browser`, `--no-ingest`. |
 | `inner-thoughts ingest` | Import new or changed sessions. `--agent claude-code\|codex\|all`, `--codex-home <dir>`, `--exclude <path...>`, `--no-analyze`. |
 | `inner-thoughts status` | List captured sessions with messages, tool calls, errors and tokens. |
 | `inner-thoughts analyze <id>` | Analyze one session (an id prefix is enough) and print its journal. `--force`, `--signals-only`. |
-| `inner-thoughts work` | Process the analysis queue until it is empty. |
+| `inner-thoughts work` | Process the analysis queue until it is empty; it pauses after a failure. `--retry-failed` requeues failed analyses. |
 | `inner-thoughts overview` | Recommendations to review, the week and recent sessions. `--repo <path>`, `--scope repo\|all`, `--json`. |
 | `inner-thoughts reflect` | Weekly reflection in the terminal. `--weeks-ago <n>`. |
 | `inner-thoughts lessons` | Approved lessons for a repository. `--repo <path>`, `--include-pending`, `--json`. |
@@ -129,6 +129,7 @@ The Inner Thoughts mod for Claude Code brings the journal into the session, so y
 
 - **Lessons in every turn.** Approved recommendations for the repository (plus your personal guidelines)
   are added to the system prompt when a session starts. The agent says in one line when a lesson changed what it did.
+  A lesson you approve during a conversation applies from your next one.
 - **`/inner`** opens the Learning Inbox: three recommendations at a time with Approve, Reject and Skip.
 - **`/inner-lessons`** lists the lessons in play, with **Copy rule** for each one.
 - **`/inner-compare <prompt>`** answers the same prompt with and without the lessons, side by side, and lets you vote.
