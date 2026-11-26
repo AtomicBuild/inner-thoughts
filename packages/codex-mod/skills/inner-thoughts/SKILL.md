@@ -17,8 +17,10 @@ Run `inner-thoughts lessons --repo <project> --json` and read the approved
 lessons. Apply relevant lessons to the current task, respecting the user's
 current instructions. Say briefly which lessons influenced the work, with
 their source session IDs. Reload after approvals, when changing repositories,
-or when the user asks to refresh. This skill loads context when invoked; it
-does not install a prompt hook or guarantee automatic loading on every turn.
+or when the user asks to refresh. If Inner Thoughts lifecycle hooks are installed
+and trusted, Codex also reloads approved lessons before each user turn and at
+session start or compaction. This skill works manually without those hooks;
+it does not install or trust them implicitly.
 
 ## Review the learning inbox
 

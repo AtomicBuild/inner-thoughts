@@ -3,6 +3,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { createRequire } from 'node:module';
 
 export const HOOK_MARKER = 'inner-thoughts session-end';
 
@@ -14,9 +15,19 @@ export function claudeSettingsPath(): string {
 // Command that re-enters this CLI regardless of how it was launched
 // (global install, npx cache, or `tsx` in the repo).
 export function selfCommand(): string {
-  const entry = process.argv[1];
-  if (entry.endsWith('.ts')) return `npx tsx "${entry}"`;
-  return `"${process.execPath}" "${entry}"`;
+  return selfArgv().map(shellQuote).join(' ');
+}
+
+export function selfArgv(argv = process.argv): string[] {
+  const entry = path.resolve(argv[1]);
+  return entry.endsWith('.ts')
+    ? [argv[0], '--import', createRequire(import.meta.url).resolve('tsx'), entry]
+    : [argv[0], entry];
+}
+
+export function shellQuote(value: string): string {
+  if (process.platform === 'win32') return `"${value.replace(/"/g, '\\"')}"`;
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 export function hookEntry(): { matcher: string; hooks: Array<{ type: 'command'; command: string; timeout: number }> } {
@@ -37,13 +48,26 @@ export function readSettings(): Settings {
 }
 
 export function isHookInstalled(settings = readSettings()): boolean {
-  return (settings.hooks?.SessionEnd ?? []).some((e) => e.hooks.some((h) => h.command.includes(HOOK_MARKER)));
+  return (settings.hooks?.SessionEnd ?? []).some((e) => e.hooks.some((h) => ownsClaudeHook(h.command)));
+}
+
+function ownsClaudeHook(command: string): boolean {
+  return command === `${selfCommand()} session-end` || command.includes(HOOK_MARKER) ||
+    /(?:inner-thoughts(?:\.js)?|packages[/\\]cli[/\\]src[/\\]index\.ts)['"]?\s+session-end$/.test(command);
+}
+
+function removeClaudeHook(settings: Settings): void {
+  if (!settings.hooks?.SessionEnd) return;
+  settings.hooks.SessionEnd = settings.hooks.SessionEnd.map((entry) => ({ ...entry,
+    hooks: entry.hooks.filter((hook) => !ownsClaudeHook(hook.command)),
+  })).filter((entry) => entry.hooks.length);
 }
 
 export function installHook(): { path: string; settings: Settings } {
   const settings = readSettings();
   settings.hooks ??= {};
-  settings.hooks.SessionEnd = (settings.hooks.SessionEnd ?? []).filter((e) => !e.hooks.some((h) => h.command.includes(HOOK_MARKER)));
+  removeClaudeHook(settings);
+  settings.hooks.SessionEnd ??= [];
   settings.hooks.SessionEnd.push(hookEntry());
   const p = claudeSettingsPath();
   fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -55,7 +79,7 @@ export function installHook(): { path: string; settings: Settings } {
 export function uninstallHook(): void {
   const settings = readSettings();
   if (!settings.hooks?.SessionEnd) return;
-  settings.hooks.SessionEnd = settings.hooks.SessionEnd.filter((e) => !e.hooks.some((h) => h.command.includes(HOOK_MARKER)));
+  removeClaudeHook(settings);
   if (settings.hooks.SessionEnd.length === 0) delete settings.hooks.SessionEnd;
   fs.writeFileSync(claudeSettingsPath(), JSON.stringify(settings, null, 2) + '\n');
 }

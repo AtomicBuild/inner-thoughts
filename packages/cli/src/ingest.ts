@@ -66,10 +66,21 @@ export function ingest(store: Store, opts: IngestOptions = {}): IngestResult {
   }
   res.discovered = sources.length;
 
+  const queue = (sessionId: string) => {
+    const session = store.getSession(sessionId);
+    if (session && session.status !== 'analyzed' && opts.autoAnalyzeDays !== undefined &&
+        !isExcludedRepository(session.repository, opts.excludedRepositories ?? []) &&
+        Date.parse(session.endedAt) >= Date.now() - opts.autoAnalyzeDays * 86400000 &&
+        store.enqueue('analyze', { sessionId })) res.queued++;
+  };
+
   for (const { src, parse } of sources) {
     const fp = `${fingerprint(src)}|excluded:${JSON.stringify([...(opts.excludedRepositories ?? [])].sort())}`;
     if (store.getCheckpoint(src.mainPath) === fp) {
       res.skipped++;
+      // A prior local-only capture may have happened before consent. An end
+      // hook can queue that unchanged session without reimporting its events.
+      queue(src.sessionId);
       continue;
     }
     const parsed = parse();
@@ -97,10 +108,7 @@ export function ingest(store: Store, opts: IngestOptions = {}): IngestResult {
     const isNew = !store.hasSession(parsed.session.id);
     store.upsertSession(parsed.session, events);
     store.setCheckpoint(src.mainPath, fp);
-    if (opts.autoAnalyzeDays !== undefined && Date.parse(parsed.session.endedAt) >= Date.now() - opts.autoAnalyzeDays * 86400000) {
-      store.enqueue('analyze', { sessionId: parsed.session.id });
-      res.queued++;
-    }
+    queue(parsed.session.id);
     res.ingested++;
     log(`${isNew ? 'new' : 'updated'} ${parsed.session.id} (${events.length} events) ${parsed.session.title ?? ''}`);
   }

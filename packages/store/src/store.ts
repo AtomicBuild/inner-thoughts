@@ -133,7 +133,7 @@ export interface Store {
   hasSession(id: string): boolean;
   deleteSession(id: string): void;
   listSessions(): SessionSummary[];
-  enqueue(kind: string, payload: unknown): void;
+  enqueue(kind: string, payload: unknown): boolean;
   close(): void;
 }
 
@@ -272,7 +272,11 @@ export function openStore(dir = defaultDataDir()): Store {
        WHERE j.task LIKE ? OR j.learning LIKE ? OR j.successes LIKE ? OR j.friction LIKE ? OR j.improvements LIKE ? OR j.suggested_action LIKE ?
        ORDER BY s.started_at DESC LIMIT ?`,
     ),
-    nextJob: db.prepare(`SELECT id, kind, payload, attempts FROM jobs WHERE kind = ? AND status = 'pending' ORDER BY id LIMIT 1`),
+    nextJob: db.prepare(`SELECT j.id, j.kind, j.payload, j.attempts FROM jobs j
+      WHERE j.kind = ? AND j.status = 'pending' AND (j.kind <> 'analyze' OR NOT EXISTS (
+        SELECT 1 FROM jobs active WHERE active.kind = j.kind AND active.status = 'running'
+        AND json_extract(active.payload, '$.sessionId') = json_extract(j.payload, '$.sessionId')
+      )) ORDER BY j.id LIMIT 1`),
     startJob: db.prepare(`UPDATE jobs SET status = 'running', attempts = attempts + 1, updated_at = datetime('now') WHERE id = ?`),
     finishJob: db.prepare(`UPDATE jobs SET status = ?, error = ?, updated_at = datetime('now') WHERE id = ?`),
     countJobs: db.prepare(
@@ -413,12 +417,14 @@ export function openStore(dir = defaultDataDir()): Store {
         .all(sessionId, ...ids) as Record<string, unknown>[];
       return rows.map(toEvent);
     },
-    nextJob: (kind) => {
+    nextJob: (kind) => db.transaction(() => {
+      // A detached hook worker and the web worker share this queue. Claim
+      // under a write lock; the query prevents concurrent work on one session.
       const row = stmts.nextJob.get(kind) as { id: number; kind: string; payload: string; attempts: number } | undefined;
       if (!row) return null;
       stmts.startJob.run(row.id);
       return { ...row, payload: JSON.parse(row.payload) as Record<string, unknown> };
-    },
+    }).immediate(),
     finishJob: (id, error) => void stmts.finishJob.run(error ? 'failed' : 'done', error ?? null, id),
     countJobs: (kind) => {
       const r = stmts.countJobs.get(kind) as { pending: number | null; running: number | null; failed: number | null };
@@ -436,7 +442,19 @@ export function openStore(dir = defaultDataDir()): Store {
     upsertSession,
     deleteSession: (id) => void stmts.deleteSession.run(id),
     listSessions: () => stmts.listSessions.all() as SessionSummary[],
-    enqueue: (kind, payload) => void stmts.enqueue.run(kind, JSON.stringify(payload)),
+    enqueue: (kind, payload) => db.transaction(() => {
+      const p = payload as { sessionId?: string; force?: boolean } | null;
+      if (kind === 'analyze' && p?.sessionId) {
+        const pending = db.prepare("SELECT id, payload FROM jobs WHERE kind = ? AND json_extract(payload, '$.sessionId') = ? AND status = 'pending' LIMIT 1").get(kind, p.sessionId) as { id: number; payload: string } | undefined;
+        if (pending) {
+          if (p.force) db.prepare('UPDATE jobs SET payload = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(pending.payload), force: true }), pending.id);
+          return false;
+        }
+        if (!p.force && db.prepare("SELECT 1 FROM jobs WHERE kind = ? AND json_extract(payload, '$.sessionId') = ? AND status = 'running'").get(kind, p.sessionId)) return false;
+      }
+      stmts.enqueue.run(kind, JSON.stringify(payload));
+      return true;
+    }).immediate(),
     close: () => db.close(),
   };
 }

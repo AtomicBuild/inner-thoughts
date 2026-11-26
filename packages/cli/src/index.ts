@@ -8,11 +8,12 @@ import { exec } from 'node:child_process';
 import { startServer } from '@inner-thoughts/server';
 import * as readline from 'node:readline/promises';
 import * as fs from 'node:fs';
-import { spawn } from 'node:child_process';
 import { ingest } from './ingest.js';
 import { claudeSettingsPath, hookEntry, installHook, isHookInstalled, uninstallHook } from './hooks.js';
 import { buildOverview, weeklyReflection } from '@inner-thoughts/server';
 import { captureCodexTurn, codexNotifyConfig } from './codex.js';
+import { codexHookEntries, codexHooksPath, codexHooksInstalled, installCodexHooks, uninstallCodexHooks } from './codex-hooks.js';
+import { backgroundCommand, hookLog, lessonContext } from './hook-runtime.js';
 
 // Dev: packages/cli/src → packages/web/dist. Packed: dist/ → web/ next to it.
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -27,10 +28,10 @@ const program = new Command()
   .version(VERSION);
 
 program.command('codex-setup')
-  .description('Print the Codex notify configuration and bundled skill location')
+  .description('Print Codex lifecycle hooks, legacy notify configuration and skill location')
   .action(() => {
     const skill = [path.resolve(HERE, '../../codex-mod/skills/inner-thoughts'), path.resolve(HERE, '../skills/inner-thoughts')].find((p) => fs.existsSync(p));
-    console.log(`Add this at the top level of your Codex config.toml (before any [tables]):\n\n${codexNotifyConfig()}\n\nIf you already use notify, chain the commands in your existing notification script instead of replacing it.\nCapture is local only. Analyze completed work from the journal or CLI.\n\nSkill to copy or symlink into your repository's .agents/skills/inner-thoughts:\n${skill ?? 'See packages/codex-mod/skills/inner-thoughts in the source repository.'}`);
+    console.log(`Install lifecycle hooks with: inner-thoughts hook install --agent codex\nTarget: ${codexHooksPath()}\n${JSON.stringify({ hooks: codexHookEntries() }, null, 2)}\n\nReview and trust the installed hooks in Codex with /hooks.\nFor older Codex versions without lifecycle hooks, use this top-level config.toml entry instead:\n${codexNotifyConfig()}\nPreserve any existing notifier; do not enable both capture mechanisms.\nAnalysis uses existing consent and runs in the background.\n\nSkill to copy or symlink into your repository's .agents/skills/inner-thoughts:\n${skill ?? 'See packages/codex-mod/skills/inner-thoughts in the source repository.'}`);
   });
 
 program.command('codex-notify')
@@ -40,8 +41,47 @@ program.command('codex-notify')
   .action((input: string, opts: { codexHome?: string }) => {
     if (process.env.INNER_THOUGHTS_HOOK_ACTIVE) return;
     const store = openStore();
-    try { captureCodexTurn(store, loadConfig(), input, { codexHome: opts.codexHome, log: (m) => console.error(m) }); }
+    try {
+      const result = captureCodexTurn(store, loadConfig(), input, { codexHome: opts.codexHome, log: hookLog });
+      if (result?.queued) backgroundCommand(['work']);
+    }
     finally { store.close(); }
+  });
+
+program.command('codex-hook', { hidden: true })
+  .description('Handle Codex lifecycle hook JSON on stdin')
+  .action(async () => {
+    if (process.env.INNER_THOUGHTS_HOOK_ACTIVE) return;
+    let input = '';
+    for await (const chunk of process.stdin) input += chunk;
+    let payload: Record<string, unknown>;
+    try { payload = JSON.parse(input); } catch { return; }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
+    const event = payload.hook_event_name;
+    if (event === 'SessionStart' || event === 'UserPromptSubmit') {
+      const store = openStore();
+      try { console.log(JSON.stringify(lessonContext(store, loadConfig(), payload))); }
+      finally { store.close(); }
+    } else if ((event === 'Stop' || event === 'SessionEnd') && typeof payload.session_id === 'string' && payload.session_id.trim()) {
+      // SessionEnd has a three-second limit. Capture and analysis run outside
+      // the hook process; pass only the validated ID, never prompt contents.
+      backgroundCommand(['hook-capture', '--agent', 'codex', '--session', payload.session_id, ...(event === 'SessionEnd' ? ['--analyze'] : [])]);
+    }
+  });
+
+program.command('hook-capture', { hidden: true })
+  .addOption(new Option('--agent <agent>').choices(['codex', 'claude-code']).makeOptionMandatory())
+  .requiredOption('--session <id>')
+  .option('--analyze', 'queue analysis with existing consent')
+  .action((opts: { agent: 'codex' | 'claude-code'; session: string; analyze?: boolean }) => {
+    const store = openStore();
+    try {
+      const cfg = loadConfig();
+      const result = ingest(store, { agent: opts.agent, sessionId: opts.session,
+        excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: opts.analyze && cfg.consent.externalAnalysis ? 365 : undefined, log: hookLog });
+      hookLog(`${opts.agent} ${opts.session}: imported ${result.ingested}, queued ${result.queued}`);
+      if (result.queued) backgroundCommand(['work']);
+    } finally { store.close(); }
   });
 
 program.command('compare')
@@ -58,7 +98,7 @@ program.command('compare')
       const repository = path.resolve(opts.repo ?? process.cwd());
       const lessons = store.listLessons({ repository, includePending: false, limit: 20 });
       if (!lessons.length) throw new Error('No approved lessons for this repository. Review recommendations first.');
-      const runner = createRunner({ agent: opts.agent, logDir: path.join(defaultDataDir(), 'outbound') });
+      const runner = createRunner({ agent: opts.agent, logDir: path.join(defaultDataDir(), 'outbound'), claudeModel: cfg.claudeModel });
       const result = { ...await compareLessons(runner, prompt, lessons), repository };
       if (opts.json) console.log(JSON.stringify(result));
       else console.log(`A — baseline\n${result.baseline}\n\nB — with lessons\n${result.withLessons}\n\nBoth are drafts without repository inspection. No vote has been recorded.`);
@@ -191,17 +231,18 @@ async function ask(question: string, def: boolean): Promise<boolean> {
 
 program
   .command('init')
-  .description('Set up the local store, the Claude Code hook and analysis consent')
+  .description('Set up the local store, agent hooks and analysis consent')
+  .addOption(new Option('--agent <agent>', 'hooks and session sources to set up').choices(['claude-code', 'codex', 'all']).default('all'))
   .option('-y, --yes', 'accept defaults without asking (hook on, consent unchanged)')
   .option('--consent <on|off>', 'set analysis consent without asking')
-  .option('--no-hook', 'do not install the Claude Code hook')
-  .action(async (opts: { yes?: boolean; consent?: string; hook: boolean }) => {
+  .option('--no-hook', 'do not install agent hooks')
+  .action(async (opts: { yes?: boolean; consent?: string; hook: boolean; agent: 'claude-code' | 'codex' | 'all' }) => {
     const dir = defaultDataDir();
     const store = openStore();
     const cfg = loadConfig();
     console.log(`Data directory: ${dir} (local SQLite, nothing leaves this machine unless you consent below)`);
 
-    if (opts.hook) {
+    if (opts.hook && opts.agent !== 'codex') {
       const entry = hookEntry();
       console.log(`\nClaude Code hook to add to ${claudeSettingsPath()} under hooks.SessionEnd:\n${JSON.stringify(entry, null, 2)}`);
       if (isHookInstalled()) console.log('(already installed; it will be refreshed)');
@@ -212,15 +253,22 @@ program
       } else console.log('hook skipped; run `inner-thoughts init` again later or use `inner-thoughts open` to import manually');
     }
 
+    if (opts.hook && opts.agent !== 'claude-code') {
+      console.log(`\nCodex hooks to add to ${codexHooksPath()}:\n${JSON.stringify({ hooks: codexHookEntries() }, null, 2)}`);
+      if (opts.yes || await ask('Install these Codex hooks?', true)) {
+        console.log(`hooks installed in ${installCodexHooks()} (existing hooks preserved; backup kept). Review and trust them in Codex with /hooks.`);
+      }
+    }
+
     if (opts.consent === 'on' || opts.consent === 'off') cfg.consent.externalAnalysis = opts.consent === 'on';
     else if (!opts.yes) {
-      console.log(`\nJournal entries need a model. With consent, redacted session digests are sent through the session provider’s CLI login and configured model. Everything sent is logged in ${path.join(dir, 'outbound')}.`);
+      console.log(`\nJournal entries need a model. With consent, redacted session digests use the source provider's CLI login (Claude model: ${cfg.claudeModel}; Codex: CLI-configured model). Subscription logins use your plan's limits; API-key logins follow the provider's API billing. Inner Thoughts does not charge a separate analysis fee. Everything sent is logged in ${path.join(dir, 'outbound')}.`);
       cfg.consent.externalAnalysis = await ask('Enable analysis?', cfg.consent.externalAnalysis);
     }
     saveConfig(cfg);
     console.log(`analysis consent: ${cfg.consent.externalAnalysis ? 'on' : 'off'}`);
 
-    const r = ingest(store, { excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: cfg.autoAnalyzeDays });
+    const r = ingest(store, { agent: opts.agent, excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: cfg.autoAnalyzeDays });
     console.log(`imported ${r.ingested} sessions (${r.queued} recent ones queued for analysis, ${r.redactions} redactions)`);
     store.close();
     console.log('\nNext: `inner-thoughts open` to browse the journal.');
@@ -239,22 +287,8 @@ program
     } catch {
       return;
     }
-    const logPath = path.join(defaultDataDir(), 'hook.log');
-    const log = (m: string) => fs.appendFileSync(logPath, `${new Date().toISOString()} ${m}\n`);
-    try {
-      const store = openStore();
-      const cfg = loadConfig();
-      const r = ingest(store, { agent: 'claude-code', sessionId: payload.session_id, excludedRepositories: cfg.excludedRepositories, autoAnalyzeDays: 365 });
-      store.close();
-      log(`session-end ${payload.session_id}: ingested ${r.ingested}, queued ${r.queued}`);
-      if (r.queued && cfg.consent.externalAnalysis) {
-        const out = fs.openSync(logPath, 'a');
-        const child = spawn(process.argv[0], [process.argv[1], 'work'], { detached: true, stdio: ['ignore', out, out], env: { ...process.env, INNER_THOUGHTS_HOOK_ACTIVE: '1' } });
-        child.unref();
-      }
-    } catch (e) {
-      log(`session-end failed: ${(e as Error).message}`);
-    }
+    if (payload && typeof payload.session_id === 'string' && payload.session_id.trim())
+      backgroundCommand(['hook-capture', '--agent', 'claude-code', '--session', payload.session_id, '--analyze']);
   });
 
 program
@@ -291,9 +325,17 @@ program
 
 program
   .command('hook')
-  .description('Manage the Claude Code hook: status | install | uninstall')
+  .description('Manage agent hooks: status | install | uninstall')
+  .addOption(new Option('--agent <agent>', 'agent hooks to manage').choices(['claude-code', 'codex', 'all']).default('claude-code'))
   .argument('[action]', 'status | install | uninstall', 'status')
-  .action((action: string) => {
+  .action((action: string, opts: { agent: string }) => {
+    if (!['status', 'install', 'uninstall'].includes(action)) throw new Error('hook: action must be status, install, or uninstall');
+    if (opts.agent !== 'claude-code') {
+      if (action === 'install') console.log(`installed in ${installCodexHooks()}; review and trust in Codex with /hooks`);
+      else if (action === 'uninstall') { uninstallCodexHooks(); console.log('Codex hooks removed'); }
+      else console.log(`Codex hooks ${codexHooksInstalled() ? 'installed' : 'not fully installed'} (${codexHooksPath()}); Codex /hooks shows trust status`);
+    }
+    if (opts.agent === 'codex') return;
     if (action === 'install') {
       const { path: p } = installHook();
       console.log(`installed in ${p}`);

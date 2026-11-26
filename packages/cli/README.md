@@ -40,7 +40,7 @@ That's it. `open` imports new sessions and opens the journal at <http://127.0.0.
 What `init` does, asking before each step:
 
 1. Creates `~/.inner-thoughts/`.
-2. Shows the `SessionEnd` hook it wants to add to `~/.claude/settings.json`, and writes it only if you say yes (a backup is kept). With the hook, every Claude Code session is imported and analyzed when it ends.
+2. Shows the Claude Code and Codex hooks it wants to install, and writes them only if you say yes (backups are kept). Use `--agent claude-code` or `--agent codex` for one provider. Trust Codex hooks through `/hooks` in Codex. Installed hooks import sessions and queue analysis on session end with consent.
 3. Asks for **analysis consent** (off by default, see [Privacy](#-privacy)).
 4. Imports the sessions already on your machine.
 
@@ -53,8 +53,9 @@ What `init` does, asking before each step:
 - **Node.js 22.12+** (or 24). Older 22.x versions crash with `better-sqlite3`.
 - Sessions from **Claude Code** (`~/.claude/projects/`) and/or **Codex** (`~/.codex/sessions/`).
 - For journals and recommendations: the CLI of the agent that created the session, installed and logged in
-  (`claude` for Claude Code sessions, `codex` for Codex sessions). Inner Thoughts reuses that login and its
-  configured model. No API keys are collected.
+  (`claude` for Claude Code sessions, `codex` for Codex sessions). Inner Thoughts reuses that login.
+  Claude uses `claudeModel` (default `sonnet`; `"default"` inherits its CLI model),
+  including CLI comparisons. Codex uses its CLI-configured model. No API keys are collected.
 
 ## 🔄 How it works
 
@@ -84,18 +85,21 @@ gives you the text to copy; where it goes is up to you.
 
 ## 🛠️ Commands
 
-For Codex, `inner-thoughts codex-setup` prints the turn-capture configuration
+For Codex, `inner-thoughts codex-setup` previews the lifecycle-hook configuration
 and bundled skill location. Copy the skill to your project's
 `.agents/skills/inner-thoughts` and invoke `$inner-thoughts` to apply approved
-lessons or review recommendations. Capture is local only; it does not run
-analysis after every turn. `inner-thoughts compare "question" --agent codex
+lessons or review recommendations. Install hooks with `init --agent codex` or
+`hook install --agent codex`, then review them with `/hooks` in Codex.
+Hooks load approved lessons before each user turn, capture turns locally, and
+queue analysis at session end with consent. `inner-thoughts compare "question" --agent codex
 --repo /project --json` compares two drafts using existing analysis consent.
 The skill supports review and voting in chat; Claude's custom panes and
-every-request prompt injection remain Claude-specific.
+every-model-request prompt injection remain Claude-specific. Codex refreshes
+lessons at session start/compaction and before each user turn instead.
 
 | Command | What it does |
 |---|---|
-| `inner-thoughts init` | Set up the store, the Claude Code hook and analysis consent. `-y` accepts the defaults, `--consent on\|off`, `--no-hook`. |
+| `inner-thoughts init` | Set up the store, agent hooks and analysis consent. `--agent claude-code\|codex\|all`, `-y`, `--consent on\|off`, `--no-hook`. |
 | `inner-thoughts open` | Import new sessions, start the local UI and open the browser. `--port <n>`, `--no-browser`, `--no-ingest`. |
 | `inner-thoughts ingest` | Import new or changed sessions. `--agent claude-code\|codex\|all`, `--codex-home <dir>`, `--exclude <path...>`, `--no-analyze`. |
 | `inner-thoughts status` | List captured sessions with messages, tool calls, errors and tokens. |
@@ -107,7 +111,7 @@ every-request prompt injection remain Claude-specific.
 | `inner-thoughts review <id> <verdict>` | `approve`, `reject` or `pending` for a recommendation. |
 | `inner-thoughts asset <id>` | Print the snippet an approved recommendation turns into. |
 | `inner-thoughts feedback <id> <value>` | Record what came of it: `useful`, `incorrect`, `completed` or `none`. |
-| `inner-thoughts hook status\|install\|uninstall` | Manage the Claude Code `SessionEnd` hook. |
+| `inner-thoughts hook status\|install\|uninstall` | Manage hooks with `--agent claude-code\|codex\|all` (default: Claude Code). |
 | `inner-thoughts config` | Show settings, or change them: `consent on\|off`, `exclude <path>`, `unexclude <path>`. |
 
 Run `inner-thoughts <command> --help` for every option.
@@ -167,7 +171,7 @@ The mod calls the `inner-thoughts` binary, so install the package globally first
 ## 🧹 Uninstall
 
 ```bash
-inner-thoughts hook uninstall     # remove the SessionEnd hook from ~/.claude/settings.json
+inner-thoughts hook uninstall --agent all  # remove installed Claude Code and Codex hooks
 npm uninstall -g inner-thoughts
 rm -rf ~/.inner-thoughts          # optional: delete the journal and all imported sessions
 ```
@@ -175,8 +179,10 @@ rm -rf ~/.inner-thoughts          # optional: delete the journal and all importe
 ## ⚠️ Known limits
 
 - Claude Code and Codex are supported. Cursor is planned.
-- Codex sessions are imported when you run `open` or `ingest`; there is no automatic hook for Codex yet.
+- Codex automatic capture and lesson loading require installed, trusted lifecycle hooks; older versions can use the legacy notify fallback for capture and analysis.
 - Analysis uses your CLI account and counts against its usage limits.
+- Subscription logins consume plan usage, not a separate Inner Thoughts bill. API-key logins follow provider API billing. Dollar estimates are usage equivalents, not an additional Inner Thoughts fee.
+- Real-time-only setup and personalized usage estimates are not yet implemented for either provider; setup queues the last seven days by default.
 
 ## 📄 License
 

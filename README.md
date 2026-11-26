@@ -25,9 +25,10 @@ inner-thoughts init
 
 The user guide published to npm is [packages/cli/README.md](packages/cli/README.md).
 
-`init` creates `~/.inner-thoughts/`, shows the `SessionEnd` hook it wants to add
-to `~/.claude/settings.json` and asks before writing it (a backup is kept),
-asks for analysis consent, and imports your existing sessions.
+`init` creates `~/.inner-thoughts/`, previews Claude Code and Codex hooks and
+asks before installing them (backups are kept), asks for analysis consent,
+and imports existing sessions. Use `--agent claude-code` or `--agent codex`
+to set up one provider. Review installed Codex hooks with `/hooks` in Codex.
 
 ```bash
 inner-thoughts open        # import new sessions, start the local UI, open the browser
@@ -78,10 +79,10 @@ Unchanged files and database histories are skipped. Messages, tool calls and
 results are imported; internal reasoning is excluded and secrets are redacted
 before storage. Token counts are imported when available in transcript files;
 database-only histories do not include detailed input/output token usage.
-Codex import does not install a hook or enable external analysis. For automatic
-local capture, run `inner-thoughts codex-setup` and configure the printed
-`notify` command. See [the Codex integration](packages/codex-mod/README.md) for
-turn capture and the bundled lesson/review skill.
+Codex import does not install hooks or enable external analysis. For automatic
+capture, session-end analysis, and approved lessons before each user turn, run
+`inner-thoughts init --agent codex`. See [the Codex integration](packages/codex-mod/README.md)
+for hook management, the legacy `notify` fallback, and the lesson/review skill.
 
 Codex child threads are grouped with their parent when that parent is present.
 SQLite catalog titles enrich rollouts, and newer database events extend older
@@ -201,10 +202,10 @@ claude --plugin-dir /path/to/inner-thoughts/packages/claude-mod
 ## Known limits (MVP)
 
 - Claude Code and local Codex rollouts are supported. The Cursor adapter is planned.
-- No daemon: import runs when you run `ingest` or `open`; Claude Code also has a
-  `SessionEnd` hook. Codex supports opt-in local capture through `notify`.
+- No daemon: import runs when you run `ingest` or `open`; installed Claude Code
+  and Codex hooks also capture sessions and start background analysis with consent.
 - Model-generated analysis uses your existing CLI account and its usage limits.
-- GitHub outcomes and team sync are out of scope. Every-request context
-  injection exists through the Claude Code mod (`packages/claude-mod`). The
-  Codex skill loads lessons when invoked and supports review and comparison
-  in the conversation; it does not reproduce Claude's custom panes or band.
+- GitHub outcomes and team sync are out of scope. The Claude mod injects lessons
+  on every request. Codex hooks refresh them on session start/compaction and
+  before each user turn, with a native status message. The Codex skill supports
+  review and comparison in chat; it does not reproduce Claude's custom panes.
