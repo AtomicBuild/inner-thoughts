@@ -1,8 +1,7 @@
 // Background analysis worker. Runs inside the server process; one job at a
 // time; only when the developer has consented to external analysis.
-import * as path from 'node:path';
-import { analyzeSession, createRunner } from '@inner-thoughts/analysis';
-import { loadConfig, defaultDataDir, recoverAnalysisJobs, type Store } from '@inner-thoughts/store';
+import { analyzeSession, createAnalysisRunner, formatCost } from '@inner-thoughts/analysis';
+import { loadConfig, recoverAnalysisJobs, type Store } from '@inner-thoughts/store';
 
 export interface WorkerHandle {
   stop(): void;
@@ -32,9 +31,8 @@ export function startWorker(store: Store, log: (m: string) => void, intervalMs =
         store.finishJob(job.id);
       } else {
         log(`analyzing ${sessionId.slice(0, 8)} ${session.title ?? ''}`);
-        const runner = createRunner({ agent: session.agent, logDir: path.join(defaultDataDir(), 'outbound'), claudeModel: cfg.claudeModel });
-        const r = await analyzeSession(store, sessionId, { runner });
-        log(`done ${sessionId.slice(0, 8)}: ${r.observations.length} observations, ${r.costUsd === null ? 'cost not reported by provider' : `$${r.costUsd.toFixed(3)}`}`);
+        const r = await analyzeSession(store, sessionId, { runner: createAnalysisRunner(session.agent, cfg.claudeModel) });
+        log(`done ${sessionId.slice(0, 8)}: ${r.observations.length} observations, cost ${formatCost(r.costUsd)}`);
         store.finishJob(job.id);
       }
     } catch (e) {

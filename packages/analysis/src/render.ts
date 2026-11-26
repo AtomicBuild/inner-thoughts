@@ -1,6 +1,7 @@
 // Terminal rendering of a journal entry in the PRD format.
 import type { Event } from '@inner-thoughts/core';
 import type { AnalysisResult } from './pipeline.js';
+import { formatCost } from './cost.js';
 
 export function renderJournal(r: AnalysisResult, events: Event[]): string {
   const byId = new Map(events.map((e) => [e.id, e]));
@@ -50,6 +51,6 @@ export function renderJournal(r: AnalysisResult, events: Event[]): string {
     lines.push('', `Observations (${r.observations.length})`);
     for (const o of r.observations) lines.push(`  - ${o.category} (${o.suspectedRootCause ?? '?'}, ${Math.round(o.confidence * 100)}%): ${o.description}`);
   }
-  lines.push('', r.costUsd === null ? 'cost not reported by provider (token usage recorded)' : `cost $${r.costUsd.toFixed(4)}`);
+  lines.push('', `cost ${formatCost(r.costUsd, 4)}`);
   return lines.join('\n');
 }

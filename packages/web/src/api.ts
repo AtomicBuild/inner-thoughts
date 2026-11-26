@@ -27,7 +27,7 @@ export interface SessionDetail {
   journal: { entry: JournalEntry; recommendations: Recommendation[]; observations: Observation[] } | null;
   analysis: { status: 'pending' | 'running' | 'done' | 'failed'; error: string | null } | null;
 }
-export interface Status { sessions: number; jobs: { pending: number; running: number; failed: number }; analyzing: string | null; consent: boolean; runner: string }
+export interface Status { sessions: number; jobs: { pending: number; running: number; failed: number }; analyzing: string | null; consent: boolean }
 export interface AnalysisConfig {
   consent: { externalAnalysis: boolean }; excludedRepositories: string[];
 }

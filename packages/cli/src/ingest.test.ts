@@ -43,3 +43,49 @@ describe('ingest', () => {
     expect(s.countJobs('analyze').pending).toBe(0);
   });
 });
+
+function codexRollout(firstPrompt: string) {
+  const home = tmp('codex-home-');
+  const file = path.join(home, 'sessions', '2026', '11', '01', 'rollout.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const at = (second: number) => `2026-11-01T10:00:0${second}.000Z`;
+  fs.writeFileSync(file, [
+    { type: 'session_meta', timestamp: at(0), payload: { id: 'codex-1', cwd: '/work/app', timestamp: at(0) } },
+    { type: 'response_item', timestamp: at(1), payload: { type: 'message', id: 'u1', role: 'user', content: [{ type: 'input_text', text: firstPrompt }] } },
+    { type: 'response_item', timestamp: at(2), payload: { type: 'message', id: 'a1', role: 'assistant', content: [{ type: 'output_text', text: 'Done' }] } },
+  ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  return { home, file };
+}
+
+describe('ingest of Codex sessions', () => {
+  it('imports a rollout once and skips it until the file changes', () => {
+    const { home, file } = codexRollout('Fix login');
+    const s = store();
+    expect(ingest(s, { agent: 'codex', codexHome: home })).toMatchObject({ discovered: 1, ingested: 1, skipped: 0 });
+    expect(s.getSession('codex-1')).toMatchObject({ agent: 'codex', title: 'Fix login', sourcePath: file });
+    expect(s.getCheckpoint(file)).not.toBeNull();
+    expect(ingest(s, { agent: 'codex', codexHome: home })).toMatchObject({ ingested: 0, skipped: 1 });
+    fs.appendFileSync(file, JSON.stringify({ type: 'response_item', timestamp: '2026-11-01T10:00:03.000Z',
+      payload: { type: 'message', id: 'u2', role: 'user', content: [{ type: 'input_text', text: 'Thanks' }] } }) + '\n');
+    expect(ingest(s, { agent: 'codex', codexHome: home })).toMatchObject({ ingested: 1, skipped: 0 });
+  });
+
+  it('reports unreadable Codex lines as an import warning', () => {
+    const { home, file } = codexRollout('Fix login');
+    fs.appendFileSync(file, 'garbage\n');
+    const r = ingest(store(), { agent: 'codex', codexHome: home });
+    expect(r.ingested).toBe(1);
+    expect(r.warnings).toEqual(['Codex session codex-1: 1 unreadable line(s) skipped']);
+  });
+
+  it('redacts the full first prompt before cutting it to the title length', () => {
+    const secret = 'sk-proj-' + 'A1b2'.repeat(12);
+    const { home } = codexRollout(`${'x'.repeat(110)} ${secret} and more`);
+    const s = store();
+    expect(ingest(s, { agent: 'codex', codexHome: home }).redactions).toBeGreaterThan(0);
+    const title = s.getSession('codex-1')!.title!;
+    expect(title).toHaveLength(120);
+    expect(title).not.toContain('sk-proj');
+    expect(title).not.toContain('A1b2');
+  });
+});

@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
-import type { Event, JournalEntry, Observation, Recommendation, Session } from '@inner-thoughts/core';
+import type { AgentId, Event, JournalEntry, Observation, Recommendation, Session } from '@inner-thoughts/core';
 import { MIGRATIONS } from './migrations.js';
 
 export function defaultDataDir(): string {
@@ -14,7 +14,7 @@ export interface SessionSummary {
   id: string;
   title: string | null;
   repository: string | null;
-  agent: string;
+  agent: AgentId;
   model: string | null;
   startedAt: string;
   endedAt: string;

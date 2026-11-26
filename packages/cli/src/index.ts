@@ -2,7 +2,11 @@
 import { Command, Option } from 'commander';
 import * as path from 'node:path';
 import { openStore, defaultDataDir, loadConfig, saveConfig, configPath, recoverAnalysisJobs, type Config, type Store } from '@inner-thoughts/store';
-import { analyzeSession, createRunner, estimateBackfill, queueBackfill, renderAsset, renderJournal, type BackfillEstimate } from '@inner-thoughts/analysis';
+import {
+  addCost, analyzeSession, createAnalysisRunner, estimateBackfill, formatCost, queueBackfill, renderAsset, renderJournal,
+  type BackfillEstimate,
+} from '@inner-thoughts/analysis';
+import type { AgentId } from '@inner-thoughts/core';
 import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
 import { startServer } from '@inner-thoughts/server';
@@ -133,7 +137,7 @@ program
         return;
       }
       const useLlm = cfg.consent.externalAnalysis && !opts.signalsOnly;
-      const runner = useLlm ? createRunner({ agent: match[0].agent, logDir: path.join(defaultDataDir(), 'outbound'), claudeModel: cfg.claudeModel }) : null;
+      const runner = useLlm ? createAnalysisRunner(match[0].agent, cfg.claudeModel) : null;
       if (!useLlm) console.error('external analysis is off (run `inner-thoughts config consent on`); computing signals only');
       const result = await analyzeSession(store, id, { runner, log: (m) => console.error(`· ${m}`) });
       console.log(renderJournal(result, store.getEvents(id)));
@@ -320,9 +324,8 @@ program
         continue;
       }
       try {
-        const runner = createRunner({ agent: session.agent, logDir: path.join(defaultDataDir(), 'outbound'), claudeModel: cfg.claudeModel });
-        const r = await analyzeSession(store, sessionId, { runner });
-        console.log(`${new Date().toISOString()} analyzed ${sessionId.slice(0, 8)} ${session.title ?? ''}: ${r.observations.length} observations, ${r.costUsd === null ? 'cost not reported by provider' : `$${r.costUsd.toFixed(3)}`}`);
+        const r = await analyzeSession(store, sessionId, { runner: createAnalysisRunner(session.agent, cfg.claudeModel) });
+        console.log(`${new Date().toISOString()} analyzed ${sessionId.slice(0, 8)} ${session.title ?? ''}: ${r.observations.length} observations, cost ${formatCost(r.costUsd)}`);
         store.finishJob(job.id);
       } catch (e) {
         console.log(`${new Date().toISOString()} failed ${sessionId.slice(0, 8)}: ${(e as Error).message}`);
@@ -369,12 +372,12 @@ program
       process.exitCode = 1;
       return;
     }
-    const rows = store.db.prepare(`SELECT id, title, agent FROM sessions WHERE title IS NOT NULL ORDER BY started_at`).all() as Array<{ id: string; title: string; agent: string }>;
+    const rows = store.db.prepare(`SELECT id, title, agent FROM sessions WHERE title IS NOT NULL ORDER BY started_at`).all() as Array<{ id: string; title: string; agent: AgentId }>;
     const update = store.db.prepare(`UPDATE sessions SET title = ? WHERE id = ?`);
     let changed = 0;
     let cost: number | null = 0;
     for (const agent of new Set(rows.map((row) => row.agent))) {
-      const runner = createRunner({ agent, logDir: path.join(defaultDataDir(), 'outbound'), claudeModel: cfg.claudeModel });
+      const runner = createAnalysisRunner(agent, cfg.claudeModel);
       const providerRows = rows.filter((row) => row.agent === agent);
       for (let i = 0; i < providerRows.length; i += 50) {
         const batch = providerRows.slice(i, i + 50);
@@ -383,7 +386,7 @@ program
           user: `Return "titles": one object per input, in the same order, with "id" and "title". For titles already in English, return the title unchanged.\n\n${JSON.stringify(batch)}`,
           schema: { type: 'object', required: ['titles'], properties: { titles: { type: 'array', items: { type: 'object', required: ['id', 'title'], properties: { id: { type: 'string' }, title: { type: 'string' } } } } } },
         });
-        cost = cost === null || res.costUsd === null ? null : cost + res.costUsd;
+        cost = addCost(cost, res.costUsd);
         const out = (res.json as { titles: Array<{ id: string; title: string }> }).titles ?? [];
         const byId = new Map(batch.map((r) => [r.id, r.title]));
         for (const t of out) {
@@ -395,7 +398,7 @@ program
         }
       }
     }
-    console.log(`${changed} titles ${opts.dryRun ? 'would change' : 'changed'} (${cost === null ? 'cost not reported by provider' : `$${cost.toFixed(3)}`})`);
+    console.log(`${changed} titles ${opts.dryRun ? 'would change' : 'changed'} (cost ${formatCost(cost)})`);
     store.close();
   });
 

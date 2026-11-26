@@ -2,11 +2,11 @@
 // Idempotent: a session whose files did not change is skipped via checkpoint;
 // a changed one is re-parsed and its events replaced.
 import * as fs from 'node:fs';
-import { discoverSessions, parseSession } from '@inner-thoughts/adapter-claude-code';
-import { discoverSessions as discoverCodex, parseSession as parseCodex } from '@inner-thoughts/adapter-codex';
+import * as claude from '@inner-thoughts/adapter-claude-code';
+import * as codex from '@inner-thoughts/adapter-codex';
 import { isExcludedRepository, redact } from '@inner-thoughts/redaction';
 import type { Store } from '@inner-thoughts/store';
-import type { Event } from '@inner-thoughts/core';
+import type { Event, NormalizedSession } from '@inner-thoughts/core';
 
 export interface IngestOptions {
   agent?: 'claude-code' | 'codex' | 'all';
@@ -30,15 +30,45 @@ export interface IngestResult {
   warnings: string[];
 }
 
-function fingerprint(src: { mainPath: string; subagentPaths?: string[]; customTitlePath?: string | null; fingerprint?: string }): string {
-  if (src.fingerprint) return src.fingerprint;
-  const files = [src.mainPath, ...(src.subagentPaths ?? []), ...(src.customTitlePath ? [src.customTitlePath] : [])];
+// What the import loop needs from any adapter's session source.
+interface Source {
+  sessionId: string;
+  checkpointKey: string; // store key of the last imported fingerprint
+  fingerprint(): string; // changes whenever the session's data changes
+  parse(): NormalizedSession | null;
+  // Applied after redaction, so a secret crossing the limit is still redacted.
+  titleLimit?: number;
+}
+
+function fileFingerprint(files: string[]): string {
   return files
     .map((f) => {
       const st = fs.statSync(f);
       return `${f}:${st.size}:${st.mtimeMs}`;
     })
     .join('|');
+}
+
+function claudeSources(baseDir?: string): Source[] {
+  return claude.discoverSessions(baseDir).map((src) => ({
+    sessionId: src.sessionId,
+    checkpointKey: src.mainPath,
+    fingerprint: () => {
+      const files = [src.mainPath, ...src.subagentPaths, ...(src.customTitlePath ? [src.customTitlePath] : [])];
+      return fileFingerprint(files);
+    },
+    parse: () => claude.parseSession(src),
+  }));
+}
+
+function codexSources(home: string | undefined, warn: (message: string) => void): Source[] {
+  return codex.discoverSessions(home, warn).map((src) => ({
+    sessionId: src.sessionId,
+    checkpointKey: src.checkpointKey,
+    fingerprint: () => (src.kind === 'history' ? src.fingerprint : fileFingerprint([src.path])),
+    parse: () => codex.parseSession(src, warn),
+    titleLimit: 120, // Codex titles are the full first prompt
+  }));
 }
 
 function redactEvent(e: Event): { event: Event; hits: number } {
@@ -52,14 +82,16 @@ function redactEvent(e: Event): { event: Event; hits: number } {
 
 export function ingest(store: Store, opts: IngestOptions = {}): IngestResult {
   const log = opts.log ?? (() => {});
-  const res: IngestResult = { discovered: 0, ingested: 0, skipped: 0, excluded: 0, empty: 0, redactions: 0, queued: 0, failed: 0, warnings: [] };
+  const res: IngestResult = {
+    discovered: 0, ingested: 0, skipped: 0, excluded: 0, empty: 0, redactions: 0, queued: 0, failed: 0, warnings: [],
+  };
   // Callers print these even in quiet mode (see printWarnings in index.ts).
   const warn = (message: string) => void res.warnings.push(message);
   // One source failing (an unreadable directory, a Codex format change) must
   // not stop the import of the other.
-  const discover = <T>(name: string, run: () => T[]): T[] => {
+  const discover = (name: string, find: () => Source[]): Source[] => {
     try {
-      return run();
+      return find();
     } catch (e) {
       warn(`${name} sessions skipped: ${(e as Error).message}`);
       return [];
@@ -68,22 +100,22 @@ export function ingest(store: Store, opts: IngestOptions = {}): IngestResult {
   // Keep --base-dir imports scoped to Claude unless an agent is specified.
   const agent = opts.agent ?? (opts.baseDir ? 'claude-code' : 'all');
   let sources = [
-    ...(agent !== 'codex' ? discover('Claude Code', () => discoverSessions(opts.baseDir).map((src) => ({ src, parse: () => parseSession(src) }))) : []),
-    ...(agent !== 'claude-code' ? discover('Codex', () => discoverCodex(opts.codexHome, warn).map((src) => ({ src, parse: () => parseCodex(src) }))) : []),
+    ...(agent !== 'codex' ? discover('Claude Code', () => claudeSources(opts.baseDir)) : []),
+    ...(agent !== 'claude-code' ? discover('Codex', () => codexSources(opts.codexHome, warn)) : []),
   ];
-  if (opts.sessionId) sources = sources.filter(({ src }) => src.sessionId === opts.sessionId);
+  if (opts.sessionId) sources = sources.filter((src) => src.sessionId === opts.sessionId);
   res.discovered = sources.length;
 
-  for (const { src, parse } of sources) {
+  for (const src of sources) {
     let fp: string;
-    let parsed: ReturnType<typeof parse>;
+    let parsed: NormalizedSession | null;
     try {
-      fp = fingerprint(src);
-      if (store.getCheckpoint(src.mainPath) === fp) {
+      fp = src.fingerprint();
+      if (store.getCheckpoint(src.checkpointKey) === fp) {
         res.skipped++;
         continue;
       }
-      parsed = parse();
+      parsed = src.parse();
     } catch (e) {
       // No checkpoint is written, so the session is retried on the next import.
       res.failed++;
@@ -92,18 +124,18 @@ export function ingest(store: Store, opts: IngestOptions = {}): IngestResult {
     }
     if (!parsed) {
       res.empty++;
-      store.setCheckpoint(src.mainPath, fp);
+      store.setCheckpoint(src.checkpointKey, fp);
       continue;
     }
     if (isExcludedRepository(parsed.session.repository, opts.excludedRepositories ?? [])) {
       res.excluded++;
-      store.setCheckpoint(src.mainPath, fp);
+      store.setCheckpoint(src.checkpointKey, fp);
       continue;
     }
     const events: Event[] = [];
     if (parsed.session.title) {
       const title = redact(parsed.session.title);
-      parsed.session.title = parsed.session.agent === 'codex' ? title.text.slice(0, 120) : title.text;
+      parsed.session.title = title.text.slice(0, src.titleLimit);
       res.redactions += title.total;
     }
     for (const e of parsed.events) {
@@ -113,7 +145,7 @@ export function ingest(store: Store, opts: IngestOptions = {}): IngestResult {
     }
     const isNew = !store.hasSession(parsed.session.id);
     store.upsertSession(parsed.session, events);
-    store.setCheckpoint(src.mainPath, fp);
+    store.setCheckpoint(src.checkpointKey, fp);
     if (opts.autoAnalyzeDays !== undefined && Date.parse(parsed.session.endedAt) >= Date.now() - opts.autoAnalyzeDays * 86400000) {
       store.enqueue('analyze', { sessionId: parsed.session.id });
       res.queued++;

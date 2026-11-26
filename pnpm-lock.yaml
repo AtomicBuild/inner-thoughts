@@ -38,6 +38,9 @@ importers:
       better-sqlite3:
         specifier: ^13.0.3
         version: 13.0.3
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
 
   packages/analysis:
     dependencies:
@@ -50,6 +53,9 @@ importers:
       '@inner-thoughts/store':
         specifier: workspace:*
         version: link:../store
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
 
   packages/cli:
     dependencies:
