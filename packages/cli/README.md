@@ -135,13 +135,16 @@ The Inner Thoughts mod for Claude Code brings the journal into the session, so y
 - **`/inner-lessons`** lists the lessons in play, with **Copy rule** for each one.
 - **`/inner-compare <prompt>`** answers the same prompt with and without the lessons, side by side, and lets you vote.
 
-Load it from a checkout of the repository:
+The mod comes with the package. Install the package globally first (the mod calls the `inner-thoughts`
+binary), then load the mod in a session:
 
 ```bash
-claude --plugin-dir /path/to/inner-thoughts/packages/claude-mod
+claude --plugin-dir "$(npm root -g)/inner-thoughts/claude-mod"
 ```
 
-The mod calls the `inner-thoughts` binary, so install the package globally first.
+To load it in every session (and in the desktop app), add the same folder to `CLAUDE_CODE_PLUGIN_DIRS`
+in the `env` block of `~/.claude/settings.json`. Run `echo "$(npm root -g)/inner-thoughts/claude-mod"`
+to get the full path.
 
 ## 🔒 Privacy
 

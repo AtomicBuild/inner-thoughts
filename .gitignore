@@ -4,6 +4,7 @@ dist/
 *.db
 packages/cli/*.tgz
 packages/cli/web/
+packages/cli/claude-mod/
 packages/cli/LICENSE
 packages/cli/THIRD_PARTY_NOTICES.md
 *.tsbuildinfo
