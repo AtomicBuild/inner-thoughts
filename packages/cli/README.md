@@ -10,7 +10,7 @@ and turns the lessons you approve into rules your agent follows next time.
 
 [![npm](https://img.shields.io/npm/v/inner-thoughts?color=cb3837&logo=npm)](https://www.npmjs.com/package/inner-thoughts)
 [![node](https://img.shields.io/node/v/inner-thoughts?color=339933&logo=node.js&logoColor=white)](https://nodejs.org)
-[![license](https://img.shields.io/npm/l/inner-thoughts?color=blue)](./LICENSE)
+[![license](https://img.shields.io/badge/license-PolyForm%20Strict%20%7C%20Internal%20Use-blue)](./LICENSE)
 ![local-first](https://img.shields.io/badge/data-local--first-6f42c1)
 
 </div>
@@ -56,8 +56,9 @@ What `init` does, asking before each step:
 - **Node.js 22.12+** (or 24). Older 22.x versions crash with `better-sqlite3`.
 - Sessions from **Claude Code** (`~/.claude/projects/`) and/or **Codex** (`~/.codex/sessions/`).
 - For journals and recommendations: the CLI of the agent that created the session, installed and logged in
-  (`claude` for Claude Code sessions, `codex` for Codex sessions). Inner Thoughts reuses that login and its
-  configured model. No API keys are collected.
+  (`claude` for Claude Code sessions, `codex` for Codex sessions). Inner Thoughts reuses that login.
+  No API keys are collected. Claude analysis runs on `sonnet` by default (see [Usage and cost](#-usage-and-cost));
+  Codex uses its own configured model.
 
 ## 🔄 How it works
 
@@ -150,6 +151,26 @@ The mod calls the `inner-thoughts` binary, so install the package globally first
   your own `claude` or `codex` CLI login. Every prompt sent is logged in `~/.inner-thoughts/outbound/`.
 - **Exclude repositories** you never want imported: `inner-thoughts config exclude /path/to/repo`.
 
+## 💰 Usage and cost
+
+Each analyzed session takes two model calls (observations, then journal). Trivial sessions are skipped.
+
+- **Claude subscription (Pro/Max):** nothing is billed apart. Analysis uses the same limits as your
+  interactive Claude Code, including the 5-hour windows.
+- **`ANTHROPIC_API_KEY` set:** billed to that API account.
+- **Codex:** uses your Codex plan; Codex does not report cost.
+
+On `sonnet` it is about **US$ 0.07 per session** at API prices (range US$ 0.04 to 0.12). In real time this is
+a small share of each session. A backfill of 7, 14 or 30 days spends it all at once, so `init` shows the
+estimate before you choose, and it is better to run it when you are not working.
+
+To change the model, set `claudeModel` in `~/.inner-thoughts/config.json` (any alias or model ID the
+`claude` CLI accepts, or `"default"` for your CLI's own model). Opus or Fable cost 2x to 5x more.
+
+```json
+{ "claudeModel": "sonnet" }
+```
+
 ## ⚙️ Configuration
 
 | Environment variable | Default | Meaning |
@@ -170,8 +191,15 @@ rm -rf ~/.inner-thoughts          # optional: delete the journal and all importe
 
 - Claude Code and Codex are supported. Cursor is planned.
 - Codex sessions are imported when you run `open` or `ingest`; there is no automatic hook for Codex yet.
-- Analysis uses your CLI account and counts against its usage limits.
+- Analysis uses your CLI account and counts against its usage limits (see [Usage and cost](#-usage-and-cost)).
 
 ## 📄 License
 
-[MIT](./LICENSE). Bundled third-party code is listed in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
+Copyright (c) 2026 AtomicBuild. Source-available, not open source. You can choose one of two licenses (full text in [LICENSE](./LICENSE)):
+
+- **[PolyForm Strict 1.0.0](https://polyformproject.org/licenses/strict/1.0.0)**: free for personal and other noncommercial use.
+- **[PolyForm Internal Use 1.0.0](https://polyformproject.org/licenses/internal-use/1.0.0)**: free for use inside your own company.
+
+You can't modify and share the code, sell it, or include it in a product or service for others. For that, you need a commercial license from AtomicBuild.
+
+Bundled third-party code keeps its own licenses, listed in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
