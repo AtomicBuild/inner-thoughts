@@ -1,6 +1,6 @@
 {
   "name": "inner-thoughts",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Applies the lessons Inner Thoughts learned from your past sessions to this one, and compares answers with and without them (/inner-compare).",
   "author": {
     "name": "Leandro Queiroz"
