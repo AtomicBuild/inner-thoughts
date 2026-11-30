@@ -201,6 +201,6 @@ Copyright (c) 2026 AtomicBuild. Source-available, not open source. You can choos
 - **[PolyForm Strict 1.0.0](https://polyformproject.org/licenses/strict/1.0.0)**: free for personal and other noncommercial use.
 - **[PolyForm Internal Use 1.0.0](https://polyformproject.org/licenses/internal-use/1.0.0)**: free for use inside your own company.
 
-You can't modify and share the code, sell it, or include it in a product or service for others. For that, you need a commercial license from AtomicBuild.
+You can't modify and share the code, sell it, or include it in a product or service for others.
 
 Bundled third-party code keeps its own licenses, listed in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
