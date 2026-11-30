@@ -9,6 +9,7 @@ import { buildDigest } from './digest.js';
 import { computeSignals, type Signals } from './signals.js';
 import * as obsPrompt from './prompts/observations.v1.js';
 import * as journalPrompt from './prompts/journal.v1.js';
+import { readJournal, readObservations } from './output.js';
 import type { LlmRunner } from './runner.js';
 
 export interface AnalysisOptions {
@@ -51,12 +52,15 @@ export async function analyzeSession(store: Store, sessionId: string, opts: Anal
   if (signals.trivial) {
     result.skipped = `trivial session (${signals.toolCalls} tool calls, no errors, corrections or edits): nothing to learn`;
     log(result.skipped);
-    store.saveAnalysis(sessionId, { observations: [], journal: null, recommendations: [], runs: [] });
+    // Mark it analyzed so it is not queued again, but never over an entry
+    // that exists (the developer may have edited or approved it).
+    if (!store.getJournal(sessionId)) store.saveAnalysis(sessionId, { observations: [], journal: null, recommendations: [], runs: [] });
     return result;
   }
   if (!opts.runner) {
-    log('no consent for external analysis: stored signals only');
-    store.saveAnalysis(sessionId, { observations: [], journal: null, recommendations: [], runs: [] });
+    // Signals are computed on the fly; nothing is stored, so the session stays
+    // queued for a real analysis and any existing entry is kept.
+    log('no consent for external analysis: signals only, nothing stored');
     return result;
   }
 
@@ -66,14 +70,16 @@ export async function analyzeSession(store: Store, sessionId: string, opts: Anal
 
   // 1. Observations
   const obsRes = await opts.runner.complete({
+    tag: sessionId,
     system: obsPrompt.SYSTEM,
     user: `${digest.text}\n\n${obsPrompt.instructions()}`,
     schema: obsPrompt.SCHEMA,
   });
   runs.push({ stage: 'observations', promptVersion: obsPrompt.VERSION, model: obsRes.model, tokensIn: obsRes.tokensIn, tokensOut: obsRes.tokensOut, costUsd: obsRes.costUsd });
   result.costUsd = obsRes.costUsd;
-  const obsOut = obsRes.json as obsPrompt.ObservationsOutput;
-  for (const o of obsOut.observations ?? []) {
+  const { output: obsOut, dropped: malformed } = readObservations(obsRes.json);
+  result.dropped += malformed;
+  for (const o of obsOut.observations) {
     const evidence = resolveEvidence(digest.aliases, o.evidence ?? []);
     if (evidence.length === 0 || !VALID_CATEGORIES.has(o.category)) {
       result.dropped++;
@@ -112,13 +118,14 @@ export async function analyzeSession(store: Store, sessionId: string, opts: Anal
   }));
   const maxRecommendations = events.length < 20 ? 1 : signals.complicated ? 3 : 2;
   const jRes = await opts.runner.complete({
+    tag: sessionId,
     system: journalPrompt.SYSTEM,
     user: `${digest.text}\n\n${journalPrompt.instructions(JSON.stringify(obsForPrompt, null, 1), { maxRecommendations, previous })}`,
     schema: journalPrompt.SCHEMA,
   });
   runs.push({ stage: 'journal', promptVersion: journalPrompt.VERSION, model: jRes.model, tokensIn: jRes.tokensIn, tokensOut: jRes.tokensOut, costUsd: jRes.costUsd });
   result.costUsd = result.costUsd === null || jRes.costUsd === null ? null : result.costUsd + jRes.costUsd;
-  const j = jRes.json as journalPrompt.JournalOutput;
+  const j = readJournal(jRes.json);
   const finding = (f: { text: string; evidence: string[] }) => ({ text: f.text, evidence: resolveEvidence(digest.aliases, f.evidence ?? []) });
   const journalId = randomUUID();
   result.journal = {

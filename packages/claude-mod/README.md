@@ -27,7 +27,7 @@ What it does:
   queue, so the next hidden one comes in) and **Expand lesson** (the reason
   behind it). The hotkeys `a`, `r`, `s` and `e` act on the first card.
   **Show all** lists every recommendation, **Show fewer** goes back to three.
-  Approving reloads the lessons, so the band and the next turn already use it. Below it, one sentence on the week
+  Approving reloads the lessons, so the band and your next conversation use it (a conversation keeps the system prompt it started with). Below it, one sentence on the week
   and **Open dashboard**, which opens the web UI (needs `inner-thoughts open`
   running) for trends, friction by root cause and full conversations. A scope
   toggle shows this repository or all of them. The band says how many are
@@ -54,8 +54,10 @@ claude --plugin-dir /path/to/inner-thoughts/packages/claude-mod
 ```
 
 or set `CLAUDE_CODE_PLUGIN_DIRS` to that folder in `~/.claude/settings.json`
-(`env` block) for the desktop app. The `inner-thoughts` CLI must be on PATH;
-inside this repository the mod runs it from source with `tsx`.
+(`env` block) for the desktop app. The `inner-thoughts` CLI must be on PATH.
+When the mod is loaded from a checkout of this repository (with `pnpm install`
+done), it runs that checkout's CLI from source with its own `tsx`. It never
+runs code from the project a session is opened in.
 
 Options (`/config` → the plugin's rows, or `pluginConfigs["inner-thoughts"]`):
 

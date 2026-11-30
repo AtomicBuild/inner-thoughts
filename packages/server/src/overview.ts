@@ -2,7 +2,7 @@
 // CLI (`inner-thoughts overview`, read by the Claude Code pane) and the web
 // UI's Home (`/api/overview`), so the two never drift.
 import type { Store } from '@inner-thoughts/store';
-import { weeklyReflection } from './reflect.js';
+import { currentMondayUtc, weeklyReflection, WEEK_MS } from './reflect.js';
 
 export interface OverviewOptions {
   repository: string;
@@ -71,28 +71,29 @@ export function buildOverview(store: Store, opts: OverviewOptions): Overview {
     pending: pendingBySession.get(e.sessionId) ?? 0,
   }));
 
+  // Every count below follows the same scope as the totals.
+  const scopeRepo = all ? null : repository;
   const weeks: Overview['weeks'] = [];
-  const now = new Date();
-  const day = (now.getUTCDay() + 6) % 7;
-  const monday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - day));
+  const monday = currentMondayUtc();
   const n = Math.min(26, Math.max(1, opts.weeks ?? 8));
   for (let i = n - 1; i >= 0; i--) {
-    const start = new Date(monday.getTime() - i * 7 * 86400000);
-    const since = start.toISOString();
-    const until = new Date(start.getTime() + 7 * 86400000).toISOString();
+    const start = monday - i * WEEK_MS;
+    const since = new Date(start).toISOString();
+    const until = new Date(start + WEEK_MS).toISOString();
     const friction = store
-      .observationCounts(since, until)
+      .observationCounts(since, until, scopeRepo)
       .filter((c) => c.category !== 'effective-practice')
       .reduce((a, c) => a + c.count, 0);
-    weeks.push({ weekStart: since.slice(0, 10), sessions: store.sessionCountBetween(since, until), friction });
+    weeks.push({ weekStart: since.slice(0, 10), sessions: store.sessionCountBetween(since, until, scopeRepo), friction });
   }
-  const reflection = weeklyReflection(store, 0);
+  const reflection = weeklyReflection(store, 0, scopeRepo);
   const scoped = all ? sessions : sessions.filter((s) => s.repository === repository);
   return {
     repository,
     scope: all ? 'all' : 'repo',
     generatedAt: new Date().toISOString(),
-    lessonsInPlay: store.listLessons({ repository, limit: 200 }).length,
+    // For one repository: what the mod injects there. For all: every approved recommendation.
+    lessonsInPlay: all ? recs.filter((r) => r.approval === 'approved').length : store.listLessons({ repository, limit: 200 }).length,
     totals: {
       sessions: scoped.length,
       analyzed: scoped.filter((s) => s.status === 'analyzed').length,
