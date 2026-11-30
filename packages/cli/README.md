@@ -8,6 +8,8 @@ Inner Thoughts reads the transcripts Claude Code and Codex already keep on your 
 tells you what went well, where you lost time and what to do differently,
 and turns the lessons you approve into rules your agent follows next time.
 
+**[atomicbuild.com/innerthoughts](https://atomicbuild.com/innerthoughts)**
+
 [![npm](https://img.shields.io/npm/v/inner-thoughts?color=cb3837&logo=npm)](https://www.npmjs.com/package/inner-thoughts)
 [![node](https://img.shields.io/node/v/inner-thoughts?color=339933&logo=node.js&logoColor=white)](https://nodejs.org)
 [![license](https://img.shields.io/badge/license-PolyForm%20Strict%20%7C%20Internal%20Use-blue)](./LICENSE)

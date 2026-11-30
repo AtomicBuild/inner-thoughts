@@ -13,6 +13,7 @@
     "cli",
     "local-first"
   ],
+  "homepage": "https://atomicbuild.com/innerthoughts",
   "author": "Leandro Queiroz",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
