@@ -47,14 +47,16 @@ cost no extra tokens; the only extra cost is an explicit `/inner-compare`.
 
 ## Install
 
-From a session in any project:
+The mod comes with the npm package. Install it globally
+(`npm install -g inner-thoughts`), then, from a session in any project:
 
 ```bash
-claude --plugin-dir /path/to/inner-thoughts/packages/claude-mod
+claude --plugin-dir "$(npm root -g)/inner-thoughts/claude-mod"
 ```
 
 or set `CLAUDE_CODE_PLUGIN_DIRS` to that folder in `~/.claude/settings.json`
-(`env` block) for the desktop app. The `inner-thoughts` CLI must be on PATH.
+(`env` block) to load it in every session and in the desktop app. The
+`inner-thoughts` CLI must be on PATH.
 When the mod is loaded from a checkout of this repository (with `pnpm install`
 done), it runs that checkout's CLI from source with its own `tsx`. It never
 runs code from the project a session is opened in.
