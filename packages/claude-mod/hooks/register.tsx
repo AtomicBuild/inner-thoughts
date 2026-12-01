@@ -327,12 +327,14 @@ async function loadAll($: Engine, dir: string, options: PluginOptions): Promise<
 export const register: Register = (on, options) => {
   let cwd = '';
   let loadedFor = ''; // the directory the lessons and the overview were loaded for
-  // Headless runs (`claude -p`, the SDK) include Inner Thoughts' own analysis
-  // calls: no band, no panes, no lessons, and no CLI calls before their first request.
+  // Inner Thoughts' own runs (analysis calls and the background worker, spawned
+  // with INNER_THOUGHTS_HOOK_ACTIVE set) get no band, no panes, no lessons, and
+  // no CLI calls before their first request. `isInteractive` is not the test: it
+  // is false for every SDK session, and the desktop app runs its sessions there.
   let headless = false;
 
   on('session.start', async ($, e, next) => {
-    headless = !e.isInteractive;
+    headless = Boolean(await $.env.get('INNER_THOUGHTS_HOOK_ACTIVE'));
     if (headless) return next(e);
     cwd = await sessionRoot($, e.cwd);
     await $.command.register({
