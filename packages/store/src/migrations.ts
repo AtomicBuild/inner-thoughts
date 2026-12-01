@@ -127,4 +127,15 @@ export const MIGRATIONS: string[] = [
     updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
   );
   `,
+  // v2 — which ended_at an analysis covered, to redo analyses of sessions that
+  // kept running after they were analyzed. NULL for analyses made before v2.
+  `
+  ALTER TABLE sessions ADD COLUMN analyzed_through TEXT;
+  `,
+  // v3 — which journal fields the developer edited (JSON list of column names),
+  // so a re-analysis keeps that text. NULL with edited_by_user = 1: edited
+  // before v3, field unknown, so every text field is kept.
+  `
+  ALTER TABLE journal_entries ADD COLUMN edited_fields TEXT;
+  `,
 ];

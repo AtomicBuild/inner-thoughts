@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openStore, type Store } from '@inner-thoughts/store';
 import { Event, Session } from '@inner-thoughts/core';
-import { analysisCostPerSession, estimateBackfill, queueBackfill } from './backfill.js';
+import { analysisCostPerSession, requestUsd, estimateBackfill, queueBackfill } from './backfill.js';
 
 const NOW = Date.parse('2026-11-26T12:00:00Z');
 const daysAgo = (d: number) => new Date(NOW - d * 86_400_000).toISOString();
@@ -56,5 +56,15 @@ describe('backfill estimate', () => {
     expect(analysisCostPerSession('opus')).toBeCloseTo(0.14);
     expect(analysisCostPerSession('default')).toBeCloseTo(0.07);
     expect(analysisCostPerSession('claude-haiku-5-5')).toBeCloseTo(0.0035);
+  });
+
+  it('prices a Haiku 5.5 request over 100k prompt tokens on the higher rate card', () => {
+    // 100k exactly: $0.10 / $0.50 per MTok.
+    expect(requestUsd('claude-haiku-5-5', { tokensIn: 100_000, tokensOut: 10_000 })).toBeCloseTo(0.01 + 0.005);
+    // Over 100k, cache included: $0.50 / $2.50, cache read at 0.1x input.
+    expect(requestUsd('claude-haiku-5-5', { tokensIn: 1_000, cacheRead: 200_000, tokensOut: 10_000 })).toBeCloseTo(0.0005 + 0.01 + 0.025);
+    // Other models have one rate card.
+    expect(requestUsd('claude-sonnet-5-5', { tokensIn: 1_000_000, tokensOut: 0 })).toBeCloseTo(2);
+    expect(requestUsd('some-other-model', { tokensIn: 1 })).toBeNull();
   });
 });

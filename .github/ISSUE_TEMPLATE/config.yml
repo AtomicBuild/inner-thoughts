@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/AtomicBuild/inner-thoughts/security/policy
+    about: Please do not open a public issue for security problems. Follow the security policy.
+  - name: Licensing and commercial use
+    url: https://github.com/AtomicBuild/inner-thoughts/blob/HEAD/LICENSE
+    about: For a commercial agreement, contact amit@atomicbuild.com.

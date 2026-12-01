@@ -4,5 +4,11 @@ dist/
 *.db
 packages/cli/*.tgz
 packages/cli/web/
+packages/cli/claude-mod/
 packages/cli/LICENSE
 packages/cli/THIRD_PARTY_NOTICES.md
+*.tsbuildinfo
+# Written by Claude Code when it loads the mod; tsc output if the root typecheck ever picks the mod up.
+packages/claude-mod/.claude-plugin/types/
+packages/claude-mod/hooks/*.js
+packages/claude-mod/tests/*.js

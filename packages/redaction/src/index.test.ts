@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { redact, isExcludedRepository } from './index.js';
+import { redact, redactJson, isExcludedRepository } from './index.js';
 
 describe('redact', () => {
   it('masks known key formats', () => {
@@ -47,6 +47,44 @@ describe('redact', () => {
   it('masks long high-entropy mixed tokens', () => {
     const r = redact('token Qm9vazIzNDU2Nzg5MGFiY2RlZkdISUpLTE1OT1BRUlNU9zX2y');
     expect(r.hits['high-entropy']).toBe(1);
+  });
+});
+
+describe('redact: shapes found in transcripts', () => {
+  it.each([
+    ['short password', 'password: hunter2'],
+    ['bare secret key', 'secret: abc123def456ghi'],
+    ['password without digits', 'DB_PASSWORD=correcthorsebatterystaple'],
+    ['bearer header', 'Authorization: Bearer abcdef1234567890abcdef1234'],
+    ['gitlab token', 'glpat-' + 'x1Y2z3A4b5C6d7E8f9G0'],
+    ['stripe webhook secret', 'whsec_' + 'abc123def456ghi789jkl'],
+  ])('masks a %s', (_name, text) => {
+    expect(redact(text).total).toBeGreaterThan(0);
+  });
+
+  it('keeps the header name of a bearer token', () => {
+    expect(redact('Authorization: Bearer abcdef1234567890abcdef1234').text).toBe('Authorization: Bearer [REDACTED:bearer]');
+  });
+
+  it('keeps type names and references next to password keys', () => {
+    expect(redact('password: string\npassword = config.db.password\nPASSWORD=${DB_PASSWORD}').total).toBe(0);
+  });
+});
+
+describe('redactJson', () => {
+  it('masks quoted secrets inside JSON strings and keeps the JSON valid', () => {
+    const input = JSON.stringify({ command: 'export API_TOKEN="abc123def456ghi789" && curl x', content: 'STRIPE_SECRET="whsec_abc123def456ghi789jkl"' });
+    const r = redactJson(input);
+    expect(r.total).toBe(2);
+    const out = JSON.parse(r.text);
+    expect(out.command).toBe('export API_TOKEN="[REDACTED:assignment]" && curl x');
+    expect(out.content).not.toContain('whsec_');
+  });
+
+  it('returns the input unchanged when nothing matches, and redacts non-JSON as text', () => {
+    const input = '{"file_path": "/a/b.ts"}';
+    expect(redactJson(input).text).toBe(input);
+    expect(redactJson('API_TOKEN=abc123def456ghi789').total).toBe(1);
   });
 });
 
