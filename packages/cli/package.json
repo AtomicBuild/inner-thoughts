@@ -14,6 +14,14 @@
     "local-first"
   ],
   "homepage": "https://atomicbuild.com/innerthoughts",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AtomicBuild/inner-thoughts.git",
+    "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/AtomicBuild/inner-thoughts/issues"
+  },
   "author": "Leandro Queiroz",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

@@ -12,7 +12,7 @@ and turns the lessons you approve into rules your agent follows next time.
 
 [![npm](https://img.shields.io/npm/v/inner-thoughts?color=cb3837&logo=npm)](https://www.npmjs.com/package/inner-thoughts)
 [![node](https://img.shields.io/node/v/inner-thoughts?color=339933&logo=node.js&logoColor=white)](https://nodejs.org)
-[![license](https://img.shields.io/badge/license-PolyForm%20Strict%20%7C%20Internal%20Use-blue)](./LICENSE)
+[![license](https://img.shields.io/badge/license-CC%20BY--NC--SA%204.0%20%2B%20terms-blue)](./LICENSE)
 ![local-first](https://img.shields.io/badge/data-local--first-6f42c1)
 
 </div>
@@ -201,11 +201,13 @@ rm -rf ~/.inner-thoughts          # optional: delete the journal and all importe
 
 ## 📄 License
 
-Copyright (c) 2026 AtomicBuild. Source-available, not open source. You can choose one of two licenses (full text in [LICENSE](./LICENSE)):
+Copyright (c) 2026 AtomicBuild. Open source code under the Inner Thoughts License: [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) plus a few additional terms (full text in [LICENSE](./LICENSE)).
 
-- **[PolyForm Strict 1.0.0](https://polyformproject.org/licenses/strict/1.0.0)**: free for personal and other noncommercial use.
-- **[PolyForm Internal Use 1.0.0](https://polyformproject.org/licenses/internal-use/1.0.0)**: free for use inside your own company.
+- ✅ Free to use, also at your company and on your work projects. What you produce with it (journals, rules, skills) is yours.
+- ✅ You can read, change and share the code. Forks must keep the "Inner Thoughts" name, stay free of charge and use the same license.
+- 🚫 You can't sell it, repackage it as a product, or offer it as a paid service.
+- 🤝 For commercial integration, contact amit@atomicbuild.com.
 
-You can't modify and share the code, sell it, or include it in a product or service for others.
+Source code, issues and contribution guide: [github.com/AtomicBuild/inner-thoughts](https://github.com/AtomicBuild/inner-thoughts).
 
 Bundled third-party code keeps its own licenses, listed in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
