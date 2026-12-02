@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, type Status } from './api';
-import { Home } from './pages/Home';
+import { Dashboard } from './pages/Dashboard';
+import { Review } from './pages/Review';
 import { Search } from './pages/Search';
 import { SessionPage } from './pages/Session';
 import { Settings } from './pages/Settings';
@@ -31,8 +32,9 @@ export function App() {
   let body;
   if (q.trim().length >= 2) body = <Search q={q.trim()} />;
   else if (page === 'session' && arg) body = <SessionPage id={arg} />;
+  else if (page === 'dashboard') body = <Dashboard />;
   else if (page === 'settings') body = <Settings />;
-  else body = <Home />;
+  else body = <Review />;
 
   const nav = (href: string, label: string) => (
     <a href={href} className={hash === href || (href !== '#/' && hash.startsWith(href)) ? 'active' : ''}>
@@ -45,6 +47,7 @@ export function App() {
         <a href="#/" className="brand">Inner Thoughts</a>
         <nav>
           {nav('#/', 'Review')}
+          {nav('#/dashboard', 'Dashboard')}
           {nav('#/settings', 'Settings')}
         </nav>
         <input className="search" placeholder="Search sessions and lessons…" value={q} onChange={(e) => setQ(e.target.value)} />

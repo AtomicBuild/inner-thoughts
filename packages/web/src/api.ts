@@ -69,7 +69,7 @@ export const api = {
   sessions: () => req<SessionSummary[]>('/api/sessions'),
   // Lesson per session and open recommendations, joined client-side on the sessions page.
   journal: () => req<Array<{ sessionId: string; task: string; learning: string }>>('/api/journal'),
-  recommendations: () => req<Array<{ id: string; sessionId: string; approval: string }>>('/api/recommendations'),
+  recommendations: () => req<Array<Recommendation & { sessionId: string; title: string | null; startedAt: string }>>('/api/recommendations'),
   dashboard: (repo: string) => req<Dashboard>(`/api/dashboard${repo ? `?repo=${encodeURIComponent(repo)}` : ''}`),
   overview: (repo: string) => req<Overview>(`/api/overview?${repo ? `repo=${encodeURIComponent(repo)}` : 'scope=all'}`),
   session: (id: string) => req<SessionDetail>(`/api/sessions/${id}`),
