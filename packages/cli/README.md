@@ -90,6 +90,18 @@ gives you the text to copy; where it goes is up to you.
 
 ## 🛠️ Commands
 
+For Codex, `inner-thoughts codex-setup` previews the lifecycle-hook configuration
+and bundled skill location. Copy the skill to your project's
+`.agents/skills/inner-thoughts` and invoke `$inner-thoughts` to apply approved
+lessons or review recommendations. Install hooks with `init --agent codex` or
+`hook install --agent codex`, then review them with `/hooks` in Codex.
+Hooks load approved lessons before each user turn, capture turns locally, and
+queue analysis at session end with consent. `inner-thoughts compare "question" --agent codex
+--repo /project --json` compares two drafts using existing analysis consent.
+The skill supports review and voting in chat; Claude's custom panes and
+every-model-request prompt injection remain Claude-specific. Codex refreshes
+lessons at session start/compaction and before each user turn instead.
+
 | Command | What it does |
 |---|---|
 | `inner-thoughts init` | Set up the store, the Claude Code hook and analysis consent. `-y` accepts the defaults, `--consent on\|off`, `--no-hook`, `--backfill 0\|7\|14\|30`. Without a terminal it asks nothing: the hook needs `-y` and a backfill needs `--backfill`. |
@@ -104,7 +116,7 @@ gives you the text to copy; where it goes is up to you.
 | `inner-thoughts review <id> <verdict>` | `approve`, `reject` or `pending` for a recommendation. |
 | `inner-thoughts asset <id>` | Print the snippet an approved recommendation turns into. |
 | `inner-thoughts feedback <id> <value>` | Record what came of it: `useful`, `incorrect`, `completed` or `none`. |
-| `inner-thoughts hook status\|install\|uninstall` | Manage the Claude Code `SessionEnd` hook. |
+| `inner-thoughts hook status\|install\|uninstall` | Manage hooks with `--agent claude-code\|codex\|all` (default: Claude Code). |
 | `inner-thoughts config` | Show settings, or change them: `consent on\|off`, `exclude <path>`, `unexclude <path>`. |
 
 Run `inner-thoughts <command> --help` for every option.
@@ -188,7 +200,7 @@ To change the model, set `claudeModel` in `~/.inner-thoughts/config.json` (any a
 ## 🧹 Uninstall
 
 ```bash
-inner-thoughts hook uninstall     # remove the SessionEnd hook from ~/.claude/settings.json
+inner-thoughts hook uninstall --agent all  # remove installed Claude Code and Codex hooks
 npm uninstall -g inner-thoughts
 rm -rf ~/.inner-thoughts          # optional: delete the journal and all imported sessions
 ```

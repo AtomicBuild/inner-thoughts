@@ -60,7 +60,6 @@ describe('ingest', () => {
     writeSession('grow', { minutesAgo: 0, extraLine: `{"type":"user","message":{"role":"user","content":"one more thing"},"uuid":"u9","timestamp":"${later}","sessionId":"grow"}` });
     expect(run().queued).toBe(0); // `open` while it runs: leave it
     // The hook fires after `open` already imported the longer transcript.
-    fs.appendFileSync(path.join(projects, '-Users-dev-app', 'grow.jsonl'), '\n');
     expect(run({ sessionId: 'grow', sessionEnded: true }).queued).toBe(1);
     expect(jobs().at(-1)).toEqual({ sessionId: 'grow', force: true });
   });

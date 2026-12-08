@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { defaultDataDir } from './store.js';
 
 export interface Config {
+  codexIncludePending?: boolean;
   consent: { externalAnalysis: boolean };
   excludedRepositories: string[];
   // Not used yet: kept so existing config files round-trip.
@@ -25,6 +26,7 @@ export interface Config {
 }
 
 export const DEFAULT_CONFIG: Config = {
+  codexIncludePending: false,
   consent: { externalAnalysis: false },
   excludedRepositories: [],
   retentionDays: null,
@@ -65,6 +67,7 @@ export function loadConfig(dir = defaultDataDir()): Config {
   // Pick supported fields explicitly: legacy API runners and keys must never
   // override the source provider's login.
   return {
+    codexIncludePending: raw.codexIncludePending === true,
     consent: { externalAnalysis: raw.consent?.externalAnalysis === true },
     excludedRepositories: Array.isArray(raw.excludedRepositories) ? raw.excludedRepositories.filter((p) => typeof p === 'string') : [],
     retentionDays: typeof raw.retentionDays === 'number' && raw.retentionDays > 0 ? raw.retentionDays : DEFAULT_CONFIG.retentionDays,

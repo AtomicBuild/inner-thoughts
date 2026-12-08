@@ -24,6 +24,7 @@ export interface SessionSummary {
   toolErrors: number;
   tokensIn: number;
   tokensOut: number;
+  tokenUsageKnown: number;
 }
 
 export interface AnalyzerRun {
@@ -234,7 +235,8 @@ export function openStore(dir = defaultDataDir()): Store {
          COALESCE(SUM(e.type = 'tool_call'), 0) AS toolCalls,
          COALESCE(SUM(e.type = 'tool_result' AND e.is_error = 1), 0) AS toolErrors,
          COALESCE(SUM(e.tokens_in), 0) + COALESCE(SUM(e.tokens_cache_read), 0) + COALESCE(SUM(e.tokens_cache_create), 0) AS tokensIn,
-         COALESCE(SUM(e.tokens_out), 0) AS tokensOut
+         COALESCE(SUM(e.tokens_out), 0) AS tokensOut,
+         MAX(CASE WHEN e.tokens_in IS NOT NULL OR e.tokens_out IS NOT NULL THEN 1 ELSE 0 END) AS tokenUsageKnown
        FROM sessions s LEFT JOIN events e ON e.session_id = s.id
        GROUP BY s.id ORDER BY s.started_at DESC`,
     ),
@@ -324,7 +326,10 @@ export function openStore(dir = defaultDataDir()): Store {
     ),
     claimJob: db.prepare(
       `UPDATE jobs SET status = 'running', attempts = attempts + 1, updated_at = datetime('now')
-       WHERE id = (SELECT id FROM jobs WHERE kind = ? AND status = 'pending' ORDER BY id LIMIT 1)
+       WHERE id = (SELECT candidate.id FROM jobs candidate WHERE candidate.kind = ? AND candidate.status = 'pending'
+         AND NOT EXISTS (SELECT 1 FROM jobs running WHERE running.kind = candidate.kind AND running.status = 'running'
+           AND json_extract(running.payload, '$.sessionId') = json_extract(candidate.payload, '$.sessionId'))
+         ORDER BY candidate.id LIMIT 1)
        RETURNING id, kind, payload, attempts`,
     ),
     finishJob: db.prepare(`UPDATE jobs SET status = ?, error = ?, updated_at = datetime('now') WHERE id = ?`),

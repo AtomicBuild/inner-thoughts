@@ -4,6 +4,7 @@
 // first and assistant prose second; developer messages are never dropped.
 import type { Event, Session } from '@inner-thoughts/core';
 import type { Signals } from './signals.js';
+import { mainEvents, toolDetails } from './tool-details.js';
 
 export interface Digest {
   text: string;
@@ -19,24 +20,21 @@ function clip(s: string, n: number): string {
 }
 
 function toolSummary(e: Event): string {
-  let input: Record<string, unknown> = {};
-  try {
-    input = e.toolInput ? (JSON.parse(e.toolInput) as Record<string, unknown>) : {};
-  } catch {
-    return `${e.toolName}`;
-  }
+  const { input, command, files, raw } = toolDetails(e);
+  if (command) return `${e.toolName} $ ${clip(command, 300)}`;
+  if (files.length) return `${e.toolName} ${files.join(', ')} ${clip(raw, 600)}`;
   const f = input.file_path ?? input.path ?? input.notebook_path;
   if (typeof f === 'string') return `${e.toolName} ${f}`;
   if (typeof input.command === 'string') return `${e.toolName} $ ${clip(input.command, 160)}`;
   if (typeof input.pattern === 'string') return `${e.toolName} /${clip(input.pattern, 80)}/`;
   if (typeof input.prompt === 'string') return `${e.toolName} "${clip(input.prompt, 120)}"`;
   if (typeof input.description === 'string') return `${e.toolName} "${clip(input.description, 120)}"`;
-  return `${e.toolName} ${clip(JSON.stringify(input), 120)}`;
+  return `${e.toolName} ${clip(raw, 300)}`;
 }
 
 export function buildDigest(session: Session, events: Event[], signals: Signals): Digest {
   const aliases = new Map<string, string>();
-  const main = events.filter((e) => !e.isSidechain && !e.isMeta);
+  const main = mainEvents(events).filter((e) => !e.isMeta);
   type Line = { alias: string; kind: 'user' | 'assistant' | 'tool' | 'result' | 'system'; text: string; n: number };
   const lines: Line[] = [];
   let userN = 0;
@@ -72,8 +70,9 @@ export function buildDigest(session: Session, events: Event[], signals: Signals)
     `Session ${session.id}`,
     `Agent: ${session.agent} ${session.agentVersion ?? ''} · model ${session.model ?? '?'} · repo ${session.repository ?? '?'} · branch ${session.gitBranch ?? '?'}`,
     `Started ${session.startedAt} · ${signals.durationMinutes} min · ${signals.userTurns} developer turns · ${signals.toolCalls} tool calls (${signals.toolErrors} errors, ${signals.rejectedToolCalls} rejected by developer, ${signals.repeatedErrors} repeated)`,
-    `Developer corrections (heuristic): ${signals.userCorrections} · tests run ${signals.testsRun} (failed ${signals.testsFailed}) · plan mode ${signals.usedPlanMode ? 'yes' : 'no'} · subagents ${signals.subagents}`,
+    `Developer corrections (heuristic): ${signals.userCorrections} · tests run ${signals.testsRun} (failed ${signals.testsFailed}) · planning ${signals.usedPlanMode ? 'yes' : 'no'} · subagents ${signals.subagents}`,
     `Files changed: ${signals.filesChanged.length ? signals.filesChanged.join(', ') : 'none'}`,
+    `Token usage: ${signals.tokenUsageKnown ? `${signals.tokensIn} input / ${signals.tokensOut} output (reported records)` : 'unknown (not reported by source)'}`,
     '',
     'Each line starts with an alias like [e12]. Cite aliases as evidence.',
     '',

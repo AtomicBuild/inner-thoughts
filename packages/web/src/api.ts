@@ -17,6 +17,7 @@ export interface Event {
   isError: boolean; isMeta: boolean; isSidechain: boolean; agentId: string | null;
 }
 export interface Signals {
+  tokenUsageKnown: boolean;
   userTurns: number; assistantTurns: number; toolCalls: number; toolErrors: number; rejectedToolCalls: number; repeatedErrors: number;
   userCorrections: number; filesChanged: string[]; testsRun: number; testsFailed: number; usedPlanMode: boolean; subagents: number;
   durationMinutes: number; tokensIn: number; tokensOut: number; complicated: boolean; trivial: boolean;

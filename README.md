@@ -87,7 +87,15 @@ Unchanged files and database histories are skipped. Messages, tool calls and
 results are imported; internal reasoning is excluded and secrets are redacted
 before storage. Token counts are imported when available in transcript files;
 database-only histories do not include detailed input/output token usage.
-Codex import does not install a hook or enable external analysis.
+Codex import does not install hooks or enable external analysis. For automatic
+capture, session-end analysis, and approved lessons before each user turn, run
+`inner-thoughts init --agent codex`. See [the Codex integration](packages/codex-mod/README.md)
+for hook management, the legacy `notify` fallback, and the lesson/review skill.
+
+Codex child threads are grouped with their parent when that parent is present.
+SQLite catalog titles enrich rollouts, and newer database events extend older
+rollouts without copying overlapping history. Tests, patches, and planning
+are recognized across both formats. Unknown token usage is displayed as unknown.
 
 ### Generate journals and recommendations
 
@@ -239,8 +247,8 @@ claude --plugin-dir /path/to/inner-thoughts/packages/claude-mod
 ## Known limits (MVP)
 
 - Claude Code and local Codex rollouts are supported. The Cursor adapter is planned.
-- No daemon: import runs when you run `ingest` or `open`; Claude Code also has a
-  `SessionEnd` hook. Codex does not yet have automatic import hooks.
+- No daemon: import runs when you run `ingest` or `open`; installed Claude Code
+  and Codex hooks also capture sessions and start background analysis with consent.
 - Model-generated analysis uses your existing CLI account and its usage limits.
 - GitHub outcomes and team sync are out of scope. Context injection exists
   only through the Claude Code mod (`packages/claude-mod`).

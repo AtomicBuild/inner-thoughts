@@ -2,7 +2,7 @@
 // response_item format and the older event_msg message/usage representation.
 import * as os from 'node:os';
 import type { Event, NormalizedSession } from '@inner-thoughts/core';
-import type { SessionSource } from './discover.js';
+import type { SessionSource, Diagnostic } from './discover.js';
 import { object, readRecords, string, type Json } from './jsonl.js';
 import { text, isMeta } from './content.js';
 import { parseHistorySession } from './history.js';
@@ -34,8 +34,63 @@ const usage = (value: unknown) => {
   };
 };
 
-export function parseSession(src: SessionSource): NormalizedSession | null {
-  if (src.history) return parseHistorySession(src);
+export function parseSession(src: SessionSource, warn: Diagnostic = () => {}, includeChildRepository: (repository: string | null) => boolean = () => true): NormalizedSession | null {
+  let parsed = src.rolloutPath || !src.history ? parseRollout(src) : null;
+  if (src.history) {
+    let history: NormalizedSession | null = null;
+    try { history = parseHistorySession(src, warn); }
+    catch { warn('Codex thread history could not be parsed; preserving available rollout events.'); }
+    if (!parsed) parsed = history;
+    else if (history) {
+      // Retain detailed rollout evidence/usage, append the migrated continuation.
+      // History rows use different IDs; overlapping records must not be imported twice.
+      const boundary = Date.parse(parsed.session.endedAt);
+      const tail = history.events.filter((event) => Date.parse(event.timestamp) > boundary);
+      // A command can start in the rollout and finish after migration. Reuse
+      // its original call when identifiable, so metrics do not count it twice.
+      const parents = new Set(tail.map((e) => e.parentId).filter(Boolean));
+      const crossingCalls = history.events.filter((event) => parents.has(event.id) && Date.parse(event.timestamp) <= boundary);
+      const completed = new Set(parsed.events.filter((e) => e.type === 'tool_result').map((e) => e.toolUseId));
+      const matched = new Map<string, Event>();
+      const used = new Set<string>();
+      const identity = (event: Event) => {
+        let input: Json = {};
+        try { input = object(JSON.parse(event.toolInput ?? '{}')); } catch { /* raw patch */ }
+        return JSON.stringify([event.toolName?.replace(/^functions\./, ''), input.cmd ?? input.command ?? event.toolInput]);
+      };
+      for (const call of crossingCalls) {
+        const original = parsed.events.find((e) => e.type === 'tool_call' && !used.has(e.id) && identity(e) === identity(call)
+          && Math.abs(Date.parse(e.timestamp) - Date.parse(call.timestamp)) <= 2000);
+        if (original) { matched.set(call.id, original); used.add(original.id); }
+        else parsed.events.push(call);
+      }
+      for (const event of tail) {
+        const original = event.parentId ? matched.get(event.parentId) : undefined;
+        if (original && completed.has(original.toolUseId)) continue;
+        parsed.events.push(original ? { ...event, parentId: original.id, toolUseId: original.toolUseId } : event);
+      }
+      parsed.session.title = history.session.title ?? parsed.session.title;
+      parsed.session.model ??= history.session.model;
+      parsed.session.repository ??= history.session.repository;
+      parsed.session.gitBranch ??= history.session.gitBranch;
+    }
+  }
+  if (!parsed) return null;
+  for (const child of src.children ?? []) {
+    const sub = parseSession(child, warn, includeChildRepository);
+    if (!sub || !includeChildRepository(sub.session.repository)) continue;
+    const childId = (id: string) => `codex:${src.sessionId}:sub:${id}`;
+    parsed.events.push(...sub.events.map((e) => ({ ...e, id: childId(e.id), parentId: e.parentId ? childId(e.parentId) : null,
+      toolUseId: e.toolUseId ? childId(e.toolUseId) : null, sessionId: src.sessionId, isSidechain: true, agentId: e.agentId ?? child.sessionId })));
+  }
+  parsed.events.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+  parsed.session.endedAt = parsed.events.at(-1)!.timestamp;
+  // Keep the same checkpoint key even when a formerly empty rollout gets history.
+  parsed.session.sourcePath = src.mainPath;
+  return parsed;
+}
+
+function parseRollout(src: SessionSource): NormalizedSession | null {
   const records = [...readRecords(src.mainPath)];
   const metaRecord = records.find(({ record }) => record.type === 'session_meta')?.record;
   if (!metaRecord) return null;
@@ -46,10 +101,10 @@ export function parseSession(src: SessionSource): NormalizedSession | null {
   const seen = new Set<string>();
   const calls = new Map<string, Event>();
   const seenResponses = new Set<string>();
-  const responseRoles = new Set(records.filter(({ record }) => {
+  const mirrored = records.filter(({ record }) => {
     const p = object(record.payload);
-    return record.type === 'response_item' && p.type === 'message' && !isMeta(text(p.content));
-  }).map(({ record }) => object(record.payload).role));
+    return record.type === 'response_item' && p.type === 'message' && p.channel !== 'analysis' && p.phase !== 'analysis';
+  }).map(({ record }) => ({ role: object(record.payload).role, content: text(object(record.payload).content), time: Date.parse(String(record.timestamp)), used: false }));
   // token_count mirrors token_usage_record. Use one representation, never both.
   const hasTotals = records.some(({ record }) => record.type === 'event_msg' &&
     object(record.payload).type === 'token_count' && object(object(record.payload).info).total_token_usage != null);
@@ -109,13 +164,16 @@ export function parseSession(src: SessionSource): NormalizedSession | null {
       // reasoning and developer/system instructions are intentionally excluded.
     } else if (record.type === 'event_msg') {
       // Completed items and agent/user event messages mirror response_item.
-      // Only use legacy message events when that role has no response items.
+      // Match individual mirrored messages, not an entire role. Mixed-format
+      // resumed sessions can have unique legacy messages beside response items.
       const role = p.type === 'user_message' ? 'user' : p.type === 'agent_message' ? 'assistant' : null;
-      if (role && !responseRoles.has(role)) {
+      if (role && p.channel !== 'analysis' && p.phase !== 'analysis') {
         const content = text(p.message) + (Array.isArray(p.images) && p.images.length ? '\n[image]' : '');
-        if (content) emit({ type: role === 'user' ? 'user_message' : 'assistant_message', role, content, isMeta: role === 'user' && isMeta(content) });
-      } else if (p.type === 'error') {
-        emit({ type: 'system', role: 'system', content: text(p.message), isError: true });
+        const mirror = mirrored.find((m) => !m.used && m.role === role && m.content.trim() === content.trim() && Math.abs(m.time - Date.parse(timestamp)) <= 2000);
+        if (mirror) mirror.used = true;
+        else if (content) emit({ type: role === 'user' ? 'user_message' : 'assistant_message', role, content, isMeta: role === 'user' && isMeta(content) });
+      } else if ((p.type === 'error' || p.type === 'warning')) {
+        emit({ type: 'system', role: 'system', content: text(p.message), isError: p.type === 'error' });
       }
     }
 
@@ -137,7 +195,7 @@ export function parseSession(src: SessionSource): NormalizedSession | null {
         delta = usage(p.usage);
       }
     }
-    if (delta && Object.values(delta).some((n) => n > 0)) {
+    if (delta) {
       const target = lastAssistant ?? emit({ type: 'system', role: 'system', content: 'Token usage', isMeta: true });
       if (target) {
         // Codex input totals include cache hits; the store adds those separately.
