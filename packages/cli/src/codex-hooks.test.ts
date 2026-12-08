@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
 import { openStore, DEFAULT_CONFIG, saveConfig } from '@inner-thoughts/store';
 import { Session, JournalEntry, Recommendation } from '@inner-thoughts/core';
-import { codexHookEntries, installCodexHooks, uninstallCodexHooks, codexHooksInstalled } from './codex-hooks.js';
+import { brokenCodexHookEntries, codexHookEntries, installCodexHooks, uninstallCodexHooks, codexHooksInstalled } from './codex-hooks.js';
 import { lessonContext } from './hook-runtime.js';
 import { captureCodexTurn } from './codex.js';
 import { installHook, uninstallHook, isHookInstalled, claudeSettingsPath } from './hooks.js';
@@ -199,4 +199,38 @@ process.stdin.resume(); process.stdin.on('end', () => console.log(JSON.stringify
   const output = execFileSync(process.execPath, [...cliArgs(), 'compare', 'How should I test this?', '--repo', dir, '--agent', 'claude-code', '--json'],
     { cwd: dir, encoding: 'utf8', timeout: 10000, env: { ...process.env, INNER_THOUGHTS_HOME: data, PATH: [bin, path.dirname(process.execPath)].join(path.delimiter) } });
   expect(JSON.parse(output)).toMatchObject({ baseline: 'haiku', withLessons: 'haiku', models: { baseline: 'haiku', withLessons: 'haiku' } });
+});
+
+
+it('reports missing Codex CLI targets and keeps the original backup across updates', () => {
+  const dir = temporary(); const file = path.join(dir, 'hooks.json');
+  const missing = path.join(dir, 'removed', 'cli.js');
+  fs.writeFileSync(file, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: `"node" "${missing}" codex-hook` }] }] } }));
+  expect(brokenCodexHookEntries(file)).toEqual([missing]);
+  const original = fs.readFileSync(file, 'utf8');
+  installCodexHooks(file); installCodexHooks(file); uninstallCodexHooks(file);
+  expect(fs.readFileSync(file + '.bak-inner-thoughts', 'utf8')).toBe(original);
+});
+
+it('includes pending lessons only when configured and reports pending counts without injecting their text by default', () => {
+  const dir = temporary(); const store = openStore(path.join(dir, 'store'));
+  try {
+    seedLesson(store, dir);
+    const payload = { hook_event_name: 'SessionStart', cwd: dir };
+    expect(lessonContext(store, DEFAULT_CONFIG, payload).systemMessage).toContain('1 pending review');
+    const enabled = lessonContext(store, { ...DEFAULT_CONFIG, codexIncludePending: true }, payload);
+    expect(enabled.hookSpecificOutput?.additionalContext).toContain('[pending;');
+    expect(enabled.hookSpecificOutput?.additionalContext).toContain('Unreviewed rule.');
+  } finally { store.close(); }
+});
+
+it('hook management honors Codex selection without touching Claude settings', () => {
+  const dir = temporary();
+  const env = { ...process.env, CODEX_HOME: path.join(dir, 'codex'), CLAUDE_CONFIG_DIR: path.join(dir, 'claude') };
+  const run = (action: string) => execFileSync(process.execPath, [...cliArgs(), 'hook', action, '--agent', 'codex'], { cwd: dir, env, encoding: 'utf8', timeout: 10000 });
+  run('install');
+  expect(run('status')).toContain('Codex hooks installed');
+  run('uninstall');
+  expect(run('status')).toContain('Codex hooks not installed');
+  expect(fs.existsSync(env.CLAUDE_CONFIG_DIR)).toBe(false);
 });

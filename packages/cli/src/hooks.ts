@@ -152,3 +152,11 @@ export function uninstallHook(): number {
   writeSettings(claudeSettingsPath(), settings);
   return removed;
 }
+
+// Argv form for background workers and Codex notify; never invoke a shell.
+export function selfArgv(argv = process.argv): string[] {
+  const entry = path.resolve(argv[1]);
+  return entry.endsWith('.ts')
+    ? [argv[0], '--import', createRequire(import.meta.url).resolve('tsx'), entry]
+    : [argv[0], entry];
+}

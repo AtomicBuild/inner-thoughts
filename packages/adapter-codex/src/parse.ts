@@ -172,8 +172,8 @@ function parseRollout(src: SessionSource): NormalizedSession | null {
         const mirror = mirrored.find((m) => !m.used && m.role === role && m.content.trim() === content.trim() && Math.abs(m.time - Date.parse(timestamp)) <= 2000);
         if (mirror) mirror.used = true;
         else if (content) emit({ type: role === 'user' ? 'user_message' : 'assistant_message', role, content, isMeta: role === 'user' && isMeta(content) });
-      } else if (p.type === 'error') {
-        emit({ type: 'system', role: 'system', content: text(p.message), isError: true });
+      } else if ((p.type === 'error' || p.type === 'warning')) {
+        emit({ type: 'system', role: 'system', content: text(p.message), isError: p.type === 'error' });
       }
     }
 

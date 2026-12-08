@@ -5,3 +5,4 @@ export { createRunner, deleteOutboundLogs, type LlmRunner, type LlmRequest, type
 export { renderJournal } from './render.js';
 export { renderAsset } from './assets.js';
 export { estimateBackfill, queueBackfill, analysisCostPerSession, type BackfillEstimate, type BackfillOption } from './backfill.js';
+export { compareLessons } from './compare.js';

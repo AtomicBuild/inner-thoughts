@@ -10,6 +10,7 @@ export function captureCodexTurn(store: Store, config: Config, input: string, op
   return ingest(store, {
     agent: 'codex', sessionId: payload['thread-id'], codexHome: options.codexHome,
     excludedRepositories: config.excludedRepositories,
+    analyzeSince: config.analyzeSince, sessionEnded: options.analyze !== false,
     autoAnalyzeDays: options.analyze !== false && config.consent.externalAnalysis ? 365 : undefined,
     log: options.log,
   });

@@ -85,7 +85,7 @@ export function discoverSessions(home = codexHome(), warn: Diagnostic = () => {}
   }
   const fingerprint = (src: SessionSource): string => {
     const file = src.rolloutPath ? fs.statSync(src.rolloutPath) : null;
-    return createHash('sha256').update(JSON.stringify(['codex-v2', src.rolloutPath, file?.size, file?.mtimeMs, src.fingerprint,
+    return createHash('sha256').update(JSON.stringify(['codex-v3', src.rolloutPath, file?.size, file?.mtimeMs, src.fingerprint,
       (src.children ?? []).map(fingerprint)])).digest('hex');
   };
   for (const src of roots) src.fingerprint = fingerprint(src);

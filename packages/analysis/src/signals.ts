@@ -4,6 +4,7 @@ import type { Event } from '@inner-thoughts/core';
 import { mainEvents, toolDetails } from './tool-details.js';
 
 export interface Signals {
+  tokenUsageKnown: boolean;
   userTurns: number; // developer messages on the main thread, excluding harness-injected ones
   assistantTurns: number;
   toolCalls: number;

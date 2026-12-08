@@ -128,3 +128,13 @@ describe('Codex parser', () => {
     expect(f.parse()).toBeNull();
   });
 });
+
+it('preserves warnings as non-error system evidence', () => {
+  const parsed = fixture([meta(), message('user', 'Fix it'),
+    record('event_msg', { type: 'warning', message: 'Connection interrupted; retrying' }, 2),
+    record('event_msg', { type: 'error', message: 'Connection failed' }, 3),
+  ]).parse();
+  expect(parsed.events.filter((e) => e.type === 'system').map((e) => [e.content, e.isError])).toEqual([
+    ['Connection interrupted; retrying', false], ['Connection failed', true],
+  ]);
+});

@@ -50,7 +50,7 @@ export function installCodexHooks(file = codexHooksPath()): string {
   config.hooks ??= {};
   for (const [event, groups] of Object.entries(codexHookEntries())) config.hooks[event] = [...(config.hooks[event] ?? []), ...groups];
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  if (fs.existsSync(file)) fs.copyFileSync(file, `${file}.bak-inner-thoughts`);
+  if (fs.existsSync(file) && !fs.existsSync(`${file}.bak-inner-thoughts`)) fs.copyFileSync(file, `${file}.bak-inner-thoughts`);
   fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
   return file;
 }
@@ -58,6 +58,15 @@ export function installCodexHooks(file = codexHooksPath()): string {
 export function uninstallCodexHooks(file = codexHooksPath()): void {
   if (!fs.existsSync(file)) return;
   const config = removeOwn(read(file));
-  fs.copyFileSync(file, `${file}.bak-inner-thoughts`);
+  if (!fs.existsSync(`${file}.bak-inner-thoughts`)) fs.copyFileSync(file, `${file}.bak-inner-thoughts`);
   fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
+}
+
+// Inspect generated hook commands without executing user configuration.
+export function brokenCodexHookEntries(file = codexHooksPath()): string[] {
+  const commands = Object.values(read(file).hooks ?? {}).flatMap((groups) => groups.flatMap((g) => g.hooks)).filter(owns);
+  return [...new Set(commands.flatMap((h) => {
+    const match = /"([^"\n]+)"\s+codex-hook\s*$/.exec(h.command ?? '');
+    return match && path.isAbsolute(match[1]) && !fs.existsSync(match[1]) ? [match[1]] : [];
+  }))];
 }

@@ -22,8 +22,11 @@ events. `inner-thoughts codex-setup` previews the entries and skill location
 without changing files. From source, prepend
 `node --import tsx packages/cli/src/index.ts` instead of `inner-thoughts`.
 
-Copy or symlink `skills/inner-thoughts` into the target project's
-`.agents/skills/inner-thoughts`. Invoke `$inner-thoughts` to load approved
+Install the bundled skill with `inner-thoughts codex-setup --install-skill --repo /project`.
+This creates `.agents/skills/inner-thoughts/SKILL.md` and preserves an existing
+customized skill. Repeating it with identical contents is safe. Without
+`--install-skill`, `codex-setup` remains a read-only preview. You can also copy
+or symlink `skills/inner-thoughts` manually. Invoke `$inner-thoughts` to load approved
 lessons, review the inbox, compare answers, or record feedback. The CLI must
 be on PATH, or the skill must be given the source checkout location.
 
@@ -35,16 +38,20 @@ switching tabs does not necessarily end it. Capture and analysis respect
 excluded repositories, CODEX_HOME, and the analysis recursion guard.
 
 Repeated hook delivery is idempotent, and background/web workers cannot claim
-the same job concurrently. Existing analyzed journals are preserved, matching
-Claude's behavior. Use `analyze <id> --force` to regenerate a journal after
-resuming work; that also regenerates recommendations. Initial setup still
-queues the last seven days by default for either provider. A real-time-only
-setup option and personalized usage estimates are not implemented for either.
+the same job concurrently. Session-end capture follows the shared analysis cutoff and settlement rules.
+New sessions are analyzed with consent; changed sessions can be reanalyzed at
+session end, preserving user edits and matching recommendation approvals.
+Use `init --agent codex --backfill 0` for real-time-only setup, or choose a
+backfill window. Codex usage costs remain unreported rather than estimated
+from Claude pricing.
 
 `SessionStart` and `UserPromptSubmit` reload approved repository lessons and
 personal guidelines as additional developer context, with source session IDs.
 Approval or rejection is reflected on the next turn. Codex displays a hook
-status message with the lesson count. These local lookups do not call a model;
+status message with lesson count, source-session count, and pending-review count.
+Only approved lessons are injected by default. To include clearly labeled
+unreviewed suggestions, use `inner-thoughts config codex-include-pending on`;
+use `off` to restore approved-only injection. These local lookups do not call a model;
 the added context does contribute to the session's normal token usage.
 
 `inner-thoughts compare "your question" --agent codex --repo /project --json`
@@ -53,7 +60,11 @@ configured Codex model, and does not record a vote automatically. It reuses
 the shared `compare-vote`, `review`, `asset`, and `feedback` commands.
 
 Review, comparisons, voting, rule snippets, and adoption feedback happen in
-the conversation through the skill. Claude's custom panes and persistent
+the conversation through the skill. The inbox starts with three recommendations,
+supports expand/show-all/repository scope, and moves skipped items to the back
+of a conversation-local queue. Lessons are grouped by kind with copyable rules
+and Done feedback. After a comparison vote, Run this plan and Edit this plan
+provide conversational handoffs; execution requires the user's instruction. Claude's custom panes and persistent
 status band are not reproduced; Codex uses its native hook status messages.
 Hook context is refreshed per user turn and on session start/compaction,
 rather than on every model request inside a turn.
@@ -85,6 +96,7 @@ inject lessons; use the skill to load them manually.
   imported standalone child sessions are retained to preserve old journals;
   they can coexist with the newly grouped parent until removed in the UI.
 
-`codex-setup` only previews instructions. `init` and `hook install` write hook
-configuration when explicitly invoked. They do not install the skill globally
+`codex-setup` previews instructions unless `--install-skill` is supplied. `init`
+and `hook install` write hook configuration for the selected agent.
+`hook status --agent codex` also reports missing CLI targets. They do not install the skill globally
 or bypass Codex hook trust. Analysis uses the existing CLI account and consent.

@@ -326,7 +326,10 @@ export function openStore(dir = defaultDataDir()): Store {
     ),
     claimJob: db.prepare(
       `UPDATE jobs SET status = 'running', attempts = attempts + 1, updated_at = datetime('now')
-       WHERE id = (SELECT id FROM jobs WHERE kind = ? AND status = 'pending' ORDER BY id LIMIT 1)
+       WHERE id = (SELECT candidate.id FROM jobs candidate WHERE candidate.kind = ? AND candidate.status = 'pending'
+         AND NOT EXISTS (SELECT 1 FROM jobs running WHERE running.kind = candidate.kind AND running.status = 'running'
+           AND json_extract(running.payload, '$.sessionId') = json_extract(candidate.payload, '$.sessionId'))
+         ORDER BY candidate.id LIMIT 1)
        RETURNING id, kind, payload, attempts`,
     ),
     finishJob: db.prepare(`UPDATE jobs SET status = ?, error = ?, updated_at = datetime('now') WHERE id = ?`),
@@ -532,7 +535,7 @@ export function openStore(dir = defaultDataDir()): Store {
       const row = stmts.claimJob.get(kind) as { id: number; kind: string; payload: string; attempts: number } | undefined;
       if (!row) return null;
       return { ...row, payload: JSON.parse(row.payload) as Record<string, unknown> };
-    }).immediate(),
+    },
     finishJob: (id, error) => void stmts.finishJob.run(error ? 'failed' : 'done', error ?? null, id),
     requeueJob: (id) => void stmts.requeueJob.run(id),
     recoverStaleJobs: db.transaction((kind: string, minutes: number, maxAttempts: number) => {

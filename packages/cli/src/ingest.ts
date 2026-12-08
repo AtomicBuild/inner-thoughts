@@ -96,7 +96,7 @@ export function ingest(store: Store, opts: IngestOptions = {}): IngestResult {
   };
   let sources = [
     ...(agent !== 'codex' ? discover('Claude Code', () => discoverSessions(opts.baseDir).map((src) => ({ src, parse: () => parseSession(src) }))) : []),
-    ...(agent !== 'claude-code' ? discover('Codex', () => discoverCodex(opts.codexHome).map((src) => ({ src, parse: () => parseCodex(src) }))) : []),
+    ...(agent !== 'claude-code' ? discover('Codex', () => discoverCodex(opts.codexHome, log).map((src) => ({ src, parse: () => parseCodex(src, log, (repository) => !isExcludedRepository(repository, opts.excludedRepositories ?? [])) }))) : []),
   ];
   if (opts.sessionId) {
     type Tree = { sessionId: string; children?: Tree[] };
@@ -110,14 +110,6 @@ export function ingest(store: Store, opts: IngestOptions = {}): IngestResult {
   const inWindow = (endedAt: string) =>
     opts.autoAnalyzeDays !== undefined && Date.parse(endedAt) >= Math.max(now - opts.autoAnalyzeDays * 86_400_000, since);
 
-  const queue = (sessionId: string) => {
-    const session = store.getSession(sessionId);
-    if (session && session.status !== 'analyzed' && opts.autoAnalyzeDays !== undefined &&
-        !isExcludedRepository(session.repository, opts.excludedRepositories ?? []) &&
-        Date.parse(session.endedAt) >= Date.now() - opts.autoAnalyzeDays * 86400000 &&
-        store.enqueue('analyze', { sessionId })) res.queued++;
-  };
-
   for (const { src, parse } of sources) {
     try {
       const fp = fingerprint(src);
@@ -126,8 +118,12 @@ export function ingest(store: Store, opts: IngestOptions = {}): IngestResult {
         // Imported while it was still being written, so not queued then: queue
         // it once it has settled, unless it was ever queued before.
         const known = store.getSession(src.sessionId);
-        if (known?.status === 'captured' && inWindow(known.endedAt) && !recentlyWritten(src, now) && store.latestAnalysisJob(known.id) === null) {
+        if (known?.status === 'captured' && inWindow(known.endedAt) && !isExcludedRepository(known.repository, opts.excludedRepositories ?? []) && (opts.sessionEnded || !recentlyWritten(src, now)) && store.latestAnalysisJob(known.id) === null) {
           if (store.enqueue('analyze', { sessionId: known.id })) res.queued++;
+        } else if (known?.status === 'analyzed' && opts.sessionEnded && inWindow(known.endedAt) &&
+          !isExcludedRepository(known.repository, opts.excludedRepositories ?? []) && !store.hasActiveAnalysis(known.id) &&
+          (store.analyzedThrough(known.id) ?? known.endedAt) !== known.endedAt) {
+          if (store.enqueue('analyze', { sessionId: known.id, force: true })) res.queued++;
         }
         continue;
       }
