@@ -1,6 +1,6 @@
 {
   "name": "inner-thoughts",
-  "version": "0.0.1",
+  "version": "0.1.1",
   "description": "Engineering journal generated from your Claude Code and Codex sessions: what went well, where you lost time, and the lessons to keep. Local-first.",
   "keywords": [
     "claude-code",
@@ -13,9 +13,7 @@
     "cli",
     "local-first"
   ],
-  "author": "Leandro Queiroz",
-  "license": "MIT",
-  "homepage": "https://github.com/AtomicBuild/inner-thoughts#readme",
+  "homepage": "https://atomicbuild.com/innerthoughts",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/AtomicBuild/inner-thoughts.git",
@@ -24,6 +22,8 @@
   "bugs": {
     "url": "https://github.com/AtomicBuild/inner-thoughts/issues"
   },
+  "author": "Leandro Queiroz",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "bin": {
     "inner-thoughts": "./dist/inner-thoughts.js"
@@ -31,7 +31,7 @@
   "files": [
     "dist",
     "web",
-    "skills",
+    "claude-mod",
     "THIRD_PARTY_NOTICES.md"
   ],
   "engines": {

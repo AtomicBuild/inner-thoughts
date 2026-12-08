@@ -19,15 +19,15 @@ export interface Event {
 export interface Signals {
   userTurns: number; assistantTurns: number; toolCalls: number; toolErrors: number; rejectedToolCalls: number; repeatedErrors: number;
   userCorrections: number; filesChanged: string[]; testsRun: number; testsFailed: number; usedPlanMode: boolean; subagents: number;
-  durationMinutes: number; tokensIn: number; tokensOut: number; tokenUsageKnown: boolean; complicated: boolean;
+  durationMinutes: number; tokensIn: number; tokensOut: number; complicated: boolean; trivial: boolean;
 }
 export interface SessionDetail {
   session: { id: string; title: string | null; repository: string | null; agent: string; model: string | null; gitBranch: string | null; startedAt: string; endedAt: string; status: string };
   signals: Signals;
   journal: { entry: JournalEntry; recommendations: Recommendation[]; observations: Observation[] } | null;
-  analysis: { status: 'pending' | 'running' | 'done' | 'failed'; error: string | null } | null;
+  analysis: { status: 'pending' | 'running' | 'done' | 'failed' | 'cancelled'; error: string | null } | null;
 }
-export interface Status { sessions: number; jobs: { pending: number; running: number; failed: number }; analyzing: string | null; consent: boolean; runner: string }
+export interface Status { sessions: number; jobs: { pending: number; running: number; failed: number }; analyzing: string | null; consent: boolean }
 export interface AnalysisConfig {
   consent: { externalAnalysis: boolean }; excludedRepositories: string[];
 }

@@ -10,7 +10,8 @@ import * as path from 'node:path';
 import { redact } from '@inner-thoughts/redaction';
 import { resolveCli } from './cli-path.js';
 
-export interface LlmRequest { system: string; user: string; schema: unknown }
+// `tag` (a session id) names the outbound log file, so it can be deleted with the session.
+export interface LlmRequest { system: string; user: string; schema: unknown; tag?: string }
 export interface LlmResponse {
   json: unknown;
   model: string;
@@ -26,13 +27,39 @@ export interface RunnerConfig {
   claudeModel?: string;
 }
 
+const safeTag = (tag: string) => tag.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80);
+
 function prepare(raw: LlmRequest, dir?: string): LlmRequest {
   const req = { ...raw, system: redact(raw.system).text, user: redact(raw.user).text };
   if (dir) {
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, `${Date.now()}-${randomUUID()}.txt`), `--- SYSTEM ---\n${req.system}\n\n--- USER ---\n${req.user}\n`, { mode: 0o600 });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const name = `${Date.now()}-${raw.tag ? `${safeTag(raw.tag)}-` : ''}${randomUUID()}.txt`;
+    fs.writeFileSync(path.join(dir, name), `--- SYSTEM ---\n${req.system}\n\n--- USER ---\n${req.user}\n`, { mode: 0o600 });
   }
   return req;
+}
+
+// Removes what was sent for a session (called when the session is deleted).
+export function deleteOutboundLogs(dir: string, tag: string): number {
+  const marker = `-${safeTag(tag)}-`;
+  let removed = 0;
+  let files: string[] = [];
+  try { files = fs.readdirSync(dir); } catch { return 0; }
+  for (const f of files) {
+    if (!f.includes(marker)) continue;
+    try { fs.rmSync(path.join(dir, f)); removed++; } catch { /* already gone */ }
+  }
+  return removed;
+}
+
+// `claude -p --output-format json` prints its own error (usage limit, login)
+// as JSON on stdout even when it exits non-zero; prefer it over stderr.
+function cliError(out: string, err: string): string {
+  try {
+    const json = JSON.parse(out) as { result?: unknown };
+    if (typeof json.result === 'string' && json.result.trim()) return json.result;
+  } catch { /* not JSON */ }
+  return err;
 }
 
 // Bound runtime/output so a failed login or stalled CLI does not block the queue.
@@ -61,7 +88,7 @@ function run(command: string, args: string[], input: string, cwd?: string): Prom
     child.on('close', (code) => {
       clearTimeout(timer);
       if (failure) return reject(failure);
-      if (code !== 0) return reject(new Error(`${command} exited ${code}. Check your CLI login and account limits. ${redact(err).text.slice(0, 500)}`));
+      if (code !== 0) return reject(new Error(`${command} exited ${code}. Check your CLI login and account limits. ${redact(cliError(out, err)).text.slice(0, 500)}`));
       resolve(out);
     });
     child.stdin.end(input);
@@ -76,16 +103,25 @@ function parseObject(text: string, provider: string): unknown {
   throw new Error(`${provider} returned invalid analysis JSON. Retry the session.`);
 }
 
+// --safe-mode keeps the developer's customizations out of analysis calls:
+// CLAUDE.md files, hooks, plugins (the Inner Thoughts mod included), MCP
+// servers and skills. Without it they are loaded into every call, which adds
+// tokens and can change the journal (for example its language). Login still
+// works under it. The call also runs in an empty directory, outside any project.
 class ClaudeCliRunner implements LlmRunner {
   kind = 'claude-cli';
   constructor(private logDir?: string, private model?: string) {}
   async complete(raw: LlmRequest): Promise<LlmResponse> {
     const req = prepare(raw, this.logDir);
     const model = this.model && this.model !== 'default' ? ['--model', this.model] : [];
-    const out = await run('claude', [
-      '-p', '--output-format', 'json', '--no-session-persistence', '--tools', '', ...model,
-      '--system-prompt', req.system, '--json-schema', JSON.stringify(req.schema),
-    ], req.user);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inner-thoughts-analysis-'));
+    let out: string;
+    try {
+      out = await run('claude', [
+        '-p', '--output-format', 'json', '--no-session-persistence', '--safe-mode', '--tools', '', ...model,
+        '--system-prompt', req.system, '--json-schema', JSON.stringify(req.schema),
+      ], req.user, dir);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     const res = parseObject(out, 'Claude') as {
       is_error?: boolean; result?: string; structured_output?: unknown;
       total_cost_usd?: number;

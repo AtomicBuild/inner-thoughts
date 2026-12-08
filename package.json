@@ -8,8 +8,9 @@
   "scripts": {
     "build": "pnpm -r build",
     "test": "vitest run",
-    "typecheck": "tsc -b packages/*/tsconfig.json",
-    "cli": "tsx packages/cli/src/index.ts"
+    "typecheck": "tsc -b packages/core/tsconfig.json packages/redaction/tsconfig.json packages/adapter-claude-code/tsconfig.json packages/adapter-codex/tsconfig.json packages/store/tsconfig.json packages/analysis/tsconfig.json packages/server/tsconfig.json packages/cli/tsconfig.json packages/web/tsconfig.json",
+    "cli": "tsx packages/cli/src/index.ts",
+    "check:mod": "claude plugin validate packages/claude-mod --strict && claude plugin test packages/claude-mod"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",

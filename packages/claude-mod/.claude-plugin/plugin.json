@@ -1,11 +1,11 @@
 {
   "name": "inner-thoughts",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Applies the lessons Inner Thoughts learned from your past sessions to this one, and compares answers with and without them (/inner-compare).",
   "author": {
     "name": "Leandro Queiroz"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "types": "./types/index.d.ts",
   "userConfig": {
     "command": {

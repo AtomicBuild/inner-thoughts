@@ -26,6 +26,15 @@ cpSync('../web/dist', 'web', { recursive: true });
 cpSync('../codex-mod/skills', 'skills', { recursive: true });
 cpSync('../../LICENSE', 'LICENSE');
 
+// The Claude Code mod ships inside the package, so an npm install can load it
+// with `claude --plugin-dir "$(npm root -g)/inner-thoughts/claude-mod"`.
+// Only what Claude Code loads: not its tests, tsconfig or generated types.
+rmSync('claude-mod', { recursive: true, force: true });
+for (const f of ['.claude-plugin/plugin.json', 'hooks/hooks.json', 'hooks/register.tsx', 'types/index.d.ts', 'README.md']) {
+  cpSync(path.join('../claude-mod', f), path.join('claude-mod', f));
+}
+cpSync('../../LICENSE', 'claude-mod/LICENSE');
+
 // Package folders of everything esbuild pulled from node_modules.
 const dirs = new Set();
 for (const input of Object.keys(result.metafile.inputs)) {

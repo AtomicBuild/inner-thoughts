@@ -29,6 +29,10 @@ const INBOX_TITLE = 'Learning Inbox';
 // The inbox shows this many recommendations until the developer expands it.
 const FOCUS_COUNT = 3;
 const WEB_URL = 'http://127.0.0.1:4747';
+// session.start is awaited before the first prompt, so the reads it makes
+// (lessons, overview) get a short timeout; the CLI answers in well under a
+// second from a global install, a few seconds from source with tsx.
+const STARTUP_TIMEOUT_MS = 15_000;
 const SECTION_ID = 'inner-thoughts:lessons';
 
 const lessonsAtom = atom({ plugin: 'inner-thoughts', key: 'lessons' } as const, null, { shape: 'lessons-1' });
@@ -112,26 +116,39 @@ async function isFile($: Engine, path: string): Promise<boolean> {
   }
 }
 
+// The Inner Thoughts checkout this mod is loaded from, when it is one:
+// <root>/packages/claude-mod is the plugin's own directory and <root>/package.json
+// names the workspace. Never the session's cwd: a project with a
+// packages/cli/src/index.ts of its own would have its code run on session start.
+async function sourceCheckout($: Engine): Promise<string | null> {
+  let pluginRoot = '';
+  try {
+    pluginRoot = $.plugin.root;
+  } catch {
+    return null; // engine without $.plugin
+  }
+  const m = /^(.*)\/packages\/claude-mod\/?$/.exec(pluginRoot ?? '');
+  if (!m?.[1]) return null;
+  const root = m[1];
+  try {
+    const pkg = JSON.parse(String(await $.fs.read(`${root}/package.json`))) as { name?: unknown };
+    return pkg.name === 'inner-thoughts-workspace' ? root : null;
+  } catch {
+    return null;
+  }
+}
+
 // Where the CLI is, in order: the configured command; the Inner Thoughts
-// repository this mod is loaded from (CLAUDE_CODE_PLUGIN_DIRS names
-// <repo>/packages/claude-mod); the session's own cwd when it is that
-// repository; else `inner-thoughts` on PATH. From source it runs with the
-// repository as cwd, so its pinned Node and node_modules apply.
+// checkout this mod is loaded from, run from source with its own tsx (its
+// cwd, so its pinned Node and node_modules apply); else `inner-thoughts` on PATH.
 async function cli($: Engine, sessionCwd: string, options: PluginOptions): Promise<Cli> {
   const configured = String(options.command ?? '').trim();
   if (configured) return { argv: configured.split(/\s+/), cwd: sessionCwd };
-  const roots: string[] = [];
-  for (const dir of ((await $.env.get('CLAUDE_CODE_PLUGIN_DIRS')) ?? '').split(':')) {
-    const m = /^(.*)\/packages\/claude-mod\/?$/.exec(dir.trim());
-    if (m?.[1]) roots.push(m[1]);
-  }
-  roots.push(sessionCwd);
-  for (const root of roots) {
+  const root = await sourceCheckout($);
+  if (root) {
     const source = `${root}/packages/cli/src/index.ts`;
-    if (!(await isFile($, source))) continue;
     const tsx = `${root}/node_modules/.bin/tsx`;
-    const runner = (await isFile($, tsx)) ? [tsx] : ['npx', 'tsx'];
-    return { argv: [...runner, source], cwd: root };
+    if ((await isFile($, source)) && (await isFile($, tsx))) return { argv: [tsx, source], cwd: root };
   }
   return { argv: ['inner-thoughts'], cwd: sessionCwd };
 }
@@ -142,7 +159,7 @@ async function loadLessons($: Engine, cwd: string, options: PluginOptions): Prom
   const argv = [...run.argv, 'lessons', '--repo', cwd, '--json', '--limit', '20'];
   if (options.includePending === true) argv.push('--include-pending');
   try {
-    const r = await $.process.run(argv, { cwd: run.cwd, env: await withToolPath($), timeoutMs: 60_000 });
+    const r = await $.process.run(argv, { cwd: run.cwd, env: await withToolPath($), timeoutMs: STARTUP_TIMEOUT_MS });
     if (r.exitCode !== 0) {
       const why = r.stderr.trim().split('\n').pop() ?? `exit ${r.exitCode}`;
       return { repository: cwd, items: [], error: why, loadedAt };
@@ -171,7 +188,7 @@ async function loadOverview($: Engine, cwd: string, options: PluginOptions, scop
   const run = await cli($, cwd, options);
   const argv = [...run.argv, 'overview', '--repo', cwd, '--scope', scope, '--json'];
   try {
-    const r = await $.process.run(argv, { cwd: run.cwd, env: await withToolPath($), timeoutMs: 60_000 });
+    const r = await $.process.run(argv, { cwd: run.cwd, env: await withToolPath($), timeoutMs: STARTUP_TIMEOUT_MS });
     if (r.exitCode !== 0) {
       const why = r.stderr.trim().split('\n').pop() ?? `exit ${r.exitCode}`;
       return { ...EMPTY_OVERVIEW, repository: cwd, scope, error: why, loadedAt };
@@ -184,8 +201,9 @@ async function loadOverview($: Engine, cwd: string, options: PluginOptions, scop
   }
 }
 
-// The developer's verdict on a recommendation. Approving changes what the
-// next turn sees, so the lessons are reloaded right after.
+// The developer's verdict on a recommendation. The lessons are reloaded right
+// after, so the band and the next conversation use it. The current
+// conversation keeps the system prompt recorded at its first request.
 async function review($: Engine, cwd: string, options: PluginOptions, id: string, verdict: 'approve' | 'reject'): Promise<string | null> {
   const run = await cli($, cwd, options);
   try {
@@ -309,8 +327,15 @@ async function loadAll($: Engine, dir: string, options: PluginOptions): Promise<
 export const register: Register = (on, options) => {
   let cwd = '';
   let loadedFor = ''; // the directory the lessons and the overview were loaded for
+  // Inner Thoughts' own runs (analysis calls and the background worker, spawned
+  // with INNER_THOUGHTS_HOOK_ACTIVE set) get no band, no panes, no lessons, and
+  // no CLI calls before their first request. `isInteractive` is not the test: it
+  // is false for every SDK session, and the desktop app runs its sessions there.
+  let headless = false;
 
   on('session.start', async ($, e, next) => {
+    headless = Boolean(await $.env.get('INNER_THOUGHTS_HOOK_ACTIVE'));
+    if (headless) return next(e);
     cwd = await sessionRoot($, e.cwd);
     await $.command.register({
       name: 'inner',
@@ -333,6 +358,7 @@ export const register: Register = (on, options) => {
   // The lessons ride every request as the last section of the system prompt.
   // When the session moved since they were loaded, load them for the new place.
   on('prompt.compose', async ($, e, next) => {
+    if (headless) return next(e);
     cwd = await sessionRoot($, cwd);
     if (cwd !== loadedFor) {
       loadedFor = cwd;
@@ -402,7 +428,13 @@ export const register: Register = (on, options) => {
 
     const ask = async (system: string): Promise<Answer | { failed: string }> => {
       const t0 = await $.clock.now();
-      const r = await $.model.complete({ model, prompt, system, maxTokens: 1200, timeoutMs: 180_000 });
+      let r;
+      try {
+        r = await $.model.complete({ model, prompt, system, maxTokens: 1200, timeoutMs: 180_000 });
+      } catch (err) {
+        // Rejected before sending (a blocked or unknown model alias): report it in the pane.
+        return { failed: err instanceof Error ? err.message : String(err) };
+      }
       const seconds = Math.round(((await $.clock.now()) - t0) / 1000);
       if (!r.isAnswered) return { failed: r.reason === 'api-error' ? `${r.reason} ${r.error} (${r.status ?? 'no status'})` : r.reason };
       return { text: r.text.trim(), inputTokens: r.usage.input_tokens, outputTokens: r.usage.output_tokens, seconds };
@@ -540,7 +572,7 @@ export const register: Register = (on, options) => {
     const meta = `${o.lessonsInPlay} lesson${o.lessonsInPlay === 1 ? '' : 's'} in play · ${t.sessions} session${t.sessions === 1 ? '' : 's'} · ${t.approved} approved`;
 
     // Verdicts: the card leaves at once; the CLI is told after; the lessons
-    // (and so the band and the next turn) are reloaded.
+    // (and so the band and the next conversation) are reloaded.
     const verdict = (r: PendingRecommendation, v: 'approve' | 'reject') => async () => {
       await update($, overviewAtom, (cur) =>
         cur
@@ -558,7 +590,7 @@ export const register: Register = (on, options) => {
         await update($, overviewAtom, () => fresh);
         return;
       }
-      $.ui.toast(v === 'approve' ? 'Inner Thoughts: approved · applies from the next turn' : 'Inner Thoughts: rejected');
+      $.ui.toast(v === 'approve' ? 'Inner Thoughts: approved · applies from your next conversation' : 'Inner Thoughts: rejected');
       const [lessons, fresh] = await Promise.all([loadLessons($, (cwd = await sessionRoot($, cwd)), options), loadOverview($, (cwd = await sessionRoot($, cwd)), options, scope)]);
       await update($, lessonsAtom, () => lessons);
       await update($, overviewAtom, () => fresh);
@@ -870,7 +902,10 @@ export const register: Register = (on, options) => {
       if (!plan) return;
       if (how === 'submitted') {
         await update($, compareAtom, (cur) => (cur ? { ...cur, handedOff: 'submitted' as const } : cur));
-        void $.prompt.submit({ text: plan });
+        // Not awaited: it settles when the turn does. A dropped prompt is reported then.
+        void $.prompt.submit({ text: plan }).then((r: unknown) => {
+          if (r && typeof r === 'object' && 'drop' in r) $.ui.toast(`Inner Thoughts: answer ${pickedLetter} was not sent`);
+        });
         $.ui.toast(`Inner Thoughts: sent answer ${pickedLetter} to the agent`);
         return;
       }

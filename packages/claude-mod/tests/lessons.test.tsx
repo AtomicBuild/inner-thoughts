@@ -127,6 +127,7 @@ const BAND = {
   requestId: 'band',
   props: {
     hasSurvey: false,
+    isCollapsed: false,
     isWorking: false,
     maxRows: 10,
     bodyColumns: 100,
@@ -137,14 +138,20 @@ const BAND = {
 
 // The engine beneath the mod: the CLI answers `lessons` with `stdout` and
 // `overview` with the fixture; `review` and the browser succeed. The argv of
-// every CLI call is kept in `calls`.
+// every CLI call is kept in `calls`, and the slash commands the mod registers
+// in `commands`. `opts.env` is the environment the mod reads.
 const calls: string[][] = [];
-function engine(on: Parameters<Extract<Parameters<typeof test>[1], (...args: never[]) => unknown>>[1], stdout: string, exitCode = 0) {
+const commands: string[] = [];
+function engine(on: Parameters<Extract<Parameters<typeof test>[1], (...args: never[]) => unknown>>[1], stdout: string, exitCode = 0, opts: { everyPathIsAFile?: boolean; env?: Record<string, string> } = {}) {
   calls.length = 0;
-  on('command.register', (_, e) => ({ value: { command: e.name } }));
+  commands.length = 0;
+  on('command.register', (_, e) => {
+    commands.push(e.name);
+    return { value: { command: e.name } };
+  });
   on('clock.now', () => ({ value: 1_763_000_000_000 }));
-  on('env.get', () => ({ value: undefined }));
-  on('fs.stat', () => ({ deny: 'not here' }));
+  on('env.get', (_, e) => ({ value: opts.env?.[e.name] }));
+  on('fs.stat', () => (opts.everyPathIsAFile ? { value: { kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false } } : { deny: 'not here' }));
   on('process.run', (_, e) => {
     calls.push([...e.argv]);
     const sub = e.argv[1];
@@ -232,6 +239,25 @@ test('without lessons the prompt is left alone and the band explains', async ($,
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' });
   expect((await ui.find({ type: 'Text', text: /no approved lessons/ }))?.text).toContain('no approved lessons');
   await ui.unmount();
+});
+
+test('an Inner Thoughts analysis run gets no commands, no lessons and no CLI calls', async ($, on) => {
+  engine(on, JSON.stringify(LESSONS), 0, { env: { INNER_THOUGHTS_HOOK_ACTIVE: '1' } });
+  await $.session.start({ cwd: '/repo', surface: null, isInteractive: false });
+
+  const { sections } = await $.prompt.compose(COMPOSE);
+  expect(sections.map((s) => s.id)).toEqual(['intro']);
+  expect(commands).toEqual([]);
+  expect(calls).toEqual([]);
+});
+
+test('a desktop app session (SDK, not interactive) still gets the commands and the lessons', async ($, on) => {
+  engine(on, JSON.stringify(LESSONS));
+  await $.session.start({ cwd: '/repo', surface: null, isInteractive: false });
+
+  const { sections } = await $.prompt.compose(COMPOSE);
+  expect(commands).toEqual(['inner', 'inner-lessons', 'inner-compare']);
+  expect(sections.map((s) => s.id)).toEqual(['intro', 'inner-thoughts:lessons']);
 });
 
 test('a CLI that fails is reported, not fatal', async ($, on) => {
@@ -522,4 +548,15 @@ test('a session that moves from a spare folder into the project loads that proje
   calls.length = 0;
   await $.prompt.compose(COMPOSE);
   expect(calls).toEqual([]); // no reload while the session stays put
+});
+
+// A project with a packages/cli of its own must never have that code run: the
+// mod runs a CLI from source only out of its own checkout, else the one on PATH.
+test('a session in a project with packages/cli/src/index.ts does not run that project\'s code', async ($, on) => {
+  engine(on, JSON.stringify(LESSONS), 0, { everyPathIsAFile: true });
+  on('fs.read', (_, e) => (e.path === '/repo/package.json' ? { value: '{"name":"inner-thoughts-workspace"}' } : { deny: 'not here' }));
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+  const lessons = calls.find((c) => c.includes('lessons'));
+  expect(lessons?.[0]).toBe('inner-thoughts');
+  expect(calls.flat().some((a) => a.startsWith('/repo/'))).toBe(false);
 });

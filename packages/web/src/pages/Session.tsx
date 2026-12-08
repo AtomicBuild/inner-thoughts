@@ -100,6 +100,8 @@ export function SessionPage({ id }: { id: string }) {
         <a href="#/">← Sessions</a>
         <span className="grow" />
         <button disabled={requestingAnalysis || d.analysis?.status === 'pending' || d.analysis?.status === 'running'} onClick={() => {
+          const reviewed = journal && (journal.entry.editedByUser || journal.recommendations.some((r) => r.approval !== 'pending'));
+          if (reviewed && !confirm('Re-analyze rewrites the parts of this entry you did not edit. Your text edits are kept, and approvals carry over to recommendations with the same action. Continue?')) return;
           setAnalysisError(null); setRequestingAnalysis(true);
           api.analyze(sid).then(load).catch((e: Error) => setAnalysisError(e.message)).finally(() => setRequestingAnalysis(false));
         }}>{journal ? 'Re-analyze' : 'Analyze'}</button>

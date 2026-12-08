@@ -90,7 +90,7 @@ export interface Job {
 }
 
 export interface AnalysisJobStatus {
-  status: 'pending' | 'running' | 'done' | 'failed';
+  status: 'pending' | 'running' | 'done' | 'failed' | 'cancelled';
   error: string | null;
 }
 
@@ -118,12 +118,28 @@ export interface Store {
   listLessons(opts: { repository: string | null; includePending?: boolean; limit?: number }): Lesson[];
   search(query: string, limit?: number): SearchHit[];
   getEventsByIds(sessionId: string, ids: string[]): Event[];
+  // Claims the oldest pending job in one statement, so two processes never take the same one.
   nextJob(kind: string): Job | null;
   finishJob(id: number, error?: string): void;
+  // Puts a claimed job back in the queue (interrupted, or a failure worth retrying).
+  requeueJob(id: number): void;
+  // Jobs left 'running' by a process that died are never picked up again.
+  // Requeue those older than `minutes`; fail them after `maxAttempts`.
+  // Age-based, because the server worker and the hook's `work` process can run
+  // at the same time and must not reset each other's live job.
+  recoverStaleJobs(kind: string, minutes: number, maxAttempts: number): number;
+  retryFailedJobs(kind: string): number;
+  // Cancels queued analyses the developer did not ask for by name (UI Analyze and
+  // `--force` jobs are kept). Returns how many were cancelled.
+  cancelPendingAnalyses(): number;
   countJobs(kind: string): { pending: number; running: number; failed: number };
   latestAnalysisJob(sessionId: string): AnalysisJobStatus | null;
-  observationCounts(since: string | null, until: string | null): CategoryCount[];
-  sessionCountBetween(since: string | null, until: string | null): number;
+  // True when an analysis of this session is queued or running.
+  hasActiveAnalysis(sessionId: string): boolean;
+  // `repository` null = every repository.
+  observationCounts(since: string | null, until: string | null, repository?: string | null): CategoryCount[];
+  sessionCountBetween(since: string | null, until: string | null, repository?: string | null): number;
+  countSessions(): number;
   getSession(id: string): Session | null;
   getEvents(sessionId: string): Event[];
   saveAnalysis(sessionId: string, bundle: AnalysisBundle): void;
@@ -131,8 +147,13 @@ export interface Store {
   setCheckpoint(sourcePath: string, fingerprint: string): void;
   upsertSession(session: Session, events: Event[]): void;
   hasSession(id: string): boolean;
+  // The ended_at the stored analysis covered (null: not analyzed, or analyzed before this was recorded).
+  analyzedThrough(id: string): string | null;
   deleteSession(id: string): void;
   listSessions(): SessionSummary[];
+  // Adds a job. An analysis of a session that already has one waiting is not
+  // queued twice: the waiting job is kept (and made a forced redo when this one
+  // was). Returns whether a new job was added.
   enqueue(kind: string, payload: unknown): boolean;
   close(): void;
 }
@@ -148,9 +169,39 @@ function migrate(db: Database.Database): void {
   }
 }
 
+// Transcripts and journals are private: owner-only directory and database.
+function makePrivate(p: string, mode: number): void {
+  try {
+    if ((fs.statSync(p).mode & 0o077) !== 0) fs.chmodSync(p, mode);
+  } catch {
+    // missing or not ours: nothing to tighten
+  }
+}
+
+// Journal text columns the developer can edit, and their JournalEntry keys.
+const JOURNAL_COLUMNS: Record<string, string> = {
+  task: 'task', successes: 'successes', friction: 'friction', improvements: 'improvements', learning: 'learning', suggested_action: 'suggestedAction',
+};
+
+// The columns of a journal row the developer edited. Rows edited before
+// edited_fields existed count as fully edited.
+function editedColumns(row: Record<string, unknown>): string[] {
+  if (!row.edited_by_user) return [];
+  if (typeof row.edited_fields !== 'string') return Object.keys(JOURNAL_COLUMNS);
+  try {
+    const cols = JSON.parse(row.edited_fields) as unknown;
+    return Array.isArray(cols) ? cols.filter((c): c is string => typeof c === 'string' && c in JOURNAL_COLUMNS) : Object.keys(JOURNAL_COLUMNS);
+  } catch {
+    return Object.keys(JOURNAL_COLUMNS);
+  }
+}
+
 export function openStore(dir = defaultDataDir()): Store {
-  fs.mkdirSync(dir, { recursive: true });
-  const db = new Database(path.join(dir, 'data.db'));
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  makePrivate(dir, 0o700);
+  const dbPath = path.join(dir, 'data.db');
+  const db = new Database(dbPath);
+  for (const f of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) makePrivate(f, 0o600);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   migrate(db);
@@ -207,8 +258,8 @@ export function openStore(dir = defaultDataDir()): Store {
        VALUES (@id, @sessionId, @category, @description, @evidence, @suspectedRootCause, @confidence)`,
     ),
     insertJournal: db.prepare(
-      `INSERT INTO journal_entries(id, session_id, task, successes, friction, improvements, learning, suggested_action, edited_by_user)
-       VALUES (@id, @sessionId, @task, @successes, @friction, @improvements, @learning, @suggestedAction, 0)`,
+      `INSERT INTO journal_entries(id, session_id, task, successes, friction, improvements, learning, suggested_action, edited_by_user, edited_fields)
+       VALUES (@id, @sessionId, @task, @successes, @friction, @improvements, @learning, @suggestedAction, @editedByUser, @editedFields)`,
     ),
     insertRecommendation: db.prepare(
       `INSERT INTO recommendations(id, journal_entry_id, proposed_action, asset_type, approval, adoption, subsequent_result, feedback)
@@ -218,7 +269,8 @@ export function openStore(dir = defaultDataDir()): Store {
       `INSERT INTO analyzer_runs(id, session_id, stage, prompt_version, model, tokens_in, tokens_out, cost_usd)
        VALUES (@id, @sessionId, @stage, @promptVersion, @model, @tokensIn, @tokensOut, @costUsd)`,
     ),
-    markAnalyzed: db.prepare(`UPDATE sessions SET status = 'analyzed' WHERE id = ?`),
+    markAnalyzed: db.prepare(`UPDATE sessions SET status = 'analyzed', analyzed_through = ended_at WHERE id = ?`),
+    analyzedThrough: db.prepare(`SELECT analyzed_through AS t FROM sessions WHERE id = ?`),
     relatedJournals: db.prepare(
       `SELECT j.*, s.id AS sid, s.started_at AS startedAt, s.ended_at AS endedAt FROM sessions me
          JOIN sessions s ON s.id != me.id AND s.title = me.title AND s.repository IS me.repository
@@ -272,13 +324,29 @@ export function openStore(dir = defaultDataDir()): Store {
        WHERE j.task LIKE ? OR j.learning LIKE ? OR j.successes LIKE ? OR j.friction LIKE ? OR j.improvements LIKE ? OR j.suggested_action LIKE ?
        ORDER BY s.started_at DESC LIMIT ?`,
     ),
-    nextJob: db.prepare(`SELECT j.id, j.kind, j.payload, j.attempts FROM jobs j
-      WHERE j.kind = ? AND j.status = 'pending' AND (j.kind <> 'analyze' OR NOT EXISTS (
-        SELECT 1 FROM jobs active WHERE active.kind = j.kind AND active.status = 'running'
-        AND json_extract(active.payload, '$.sessionId') = json_extract(j.payload, '$.sessionId')
-      )) ORDER BY j.id LIMIT 1`),
-    startJob: db.prepare(`UPDATE jobs SET status = 'running', attempts = attempts + 1, updated_at = datetime('now') WHERE id = ?`),
+    claimJob: db.prepare(
+      `UPDATE jobs SET status = 'running', attempts = attempts + 1, updated_at = datetime('now')
+       WHERE id = (SELECT id FROM jobs WHERE kind = ? AND status = 'pending' ORDER BY id LIMIT 1)
+       RETURNING id, kind, payload, attempts`,
+    ),
     finishJob: db.prepare(`UPDATE jobs SET status = ?, error = ?, updated_at = datetime('now') WHERE id = ?`),
+    requeueJob: db.prepare(`UPDATE jobs SET status = 'pending', updated_at = datetime('now') WHERE id = ? AND status = 'running'`),
+    failStaleJobs: db.prepare(
+      `UPDATE jobs SET status = 'failed', error = 'Analysis was interrupted repeatedly. Retry the session.', updated_at = datetime('now')
+       WHERE kind = ? AND status = 'running' AND updated_at < datetime('now', ?) AND attempts >= ?`,
+    ),
+    requeueStaleJobs: db.prepare(
+      `UPDATE jobs SET status = 'pending', updated_at = datetime('now') WHERE kind = ? AND status = 'running' AND updated_at < datetime('now', ?)`,
+    ),
+    retryFailedJobs: db.prepare(`UPDATE jobs SET status = 'pending', attempts = 0, error = NULL, updated_at = datetime('now') WHERE kind = ? AND status = 'failed'`),
+    cancelPendingAnalyses: db.prepare(
+      `UPDATE jobs SET status = 'cancelled', updated_at = datetime('now')
+       WHERE kind = 'analyze' AND status = 'pending' AND COALESCE(json_extract(payload, '$.force'), 0) != 1`,
+    ),
+    hasActiveAnalysis: db.prepare(
+      `SELECT 1 FROM jobs WHERE kind = 'analyze' AND status IN ('pending', 'running') AND json_extract(payload, '$.sessionId') = ? LIMIT 1`,
+    ),
+    countSessions: db.prepare('SELECT COUNT(*) AS n FROM sessions'),
     countJobs: db.prepare(
       `SELECT SUM(status = 'pending') AS pending, SUM(status = 'running') AS running, SUM(status = 'failed') AS failed FROM jobs WHERE kind = ?`,
     ),
@@ -286,11 +354,13 @@ export function openStore(dir = defaultDataDir()): Store {
     observationCounts: db.prepare(
       `SELECT o.category, o.suspected_root_cause AS rootCause, COUNT(*) AS count, COUNT(DISTINCT o.session_id) AS sessions
        FROM observations o JOIN sessions s ON s.id = o.session_id
-       WHERE (? IS NULL OR s.started_at >= ?) AND (? IS NULL OR s.started_at < ?)
+       WHERE (@since IS NULL OR s.started_at >= @since) AND (@until IS NULL OR s.started_at < @until)
+         AND (@repository IS NULL OR s.repository = @repository)
        GROUP BY o.category, o.suspected_root_cause ORDER BY count DESC`,
     ),
     sessionCountBetween: db.prepare(
-      `SELECT COUNT(*) AS n FROM sessions WHERE (? IS NULL OR started_at >= ?) AND (? IS NULL OR started_at < ?)`,
+      `SELECT COUNT(*) AS n FROM sessions WHERE (@since IS NULL OR started_at >= @since) AND (@until IS NULL OR started_at < @until)
+         AND (@repository IS NULL OR repository = @repository)`,
     ),
   };
 
@@ -303,6 +373,8 @@ export function openStore(dir = defaultDataDir()): Store {
   });
   const parseObservation = (r: Record<string, unknown>): Observation => ({ ...(r as unknown as Observation), evidence: JSON.parse(r.evidence as string) });
 
+  const normalizeAction = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+
   const ftsQuery = (q: string) =>
     q
       .split(/\s+/)
@@ -311,20 +383,53 @@ export function openStore(dir = defaultDataDir()): Store {
       .join(' ');
 
   const saveAnalysis = db.transaction((sessionId: string, b: AnalysisBundle) => {
+    // A re-analysis must not throw away the developer's verdicts: a new
+    // recommendation with the same action keeps its approval and feedback.
+    const previous = new Map<string, Recommendation>();
+    const old = db.prepare('SELECT * FROM journal_entries WHERE session_id = ?').get(sessionId) as Record<string, unknown> | undefined;
+    if (old) for (const r of stmts.getRecommendations.all(old.id) as Recommendation[]) previous.set(normalizeAction(r.proposedAction), r);
+    // Text the developer edited stays as they wrote it; the rest is the new analysis.
+    const kept = old ? editedColumns(old) : [];
     stmts.deleteObservations.run(sessionId);
     stmts.deleteJournal.run(sessionId); // recommendations cascade
     for (const o of b.observations) stmts.insertObservation.run({ ...o, evidence: JSON.stringify(o.evidence) });
     if (b.journal) {
-      stmts.insertJournal.run({
+      const row: Record<string, unknown> = {
         ...b.journal,
         successes: JSON.stringify(b.journal.successes),
         friction: JSON.stringify(b.journal.friction),
         improvements: JSON.stringify(b.journal.improvements),
-      });
-      for (const r of b.recommendations) stmts.insertRecommendation.run(r);
+        editedByUser: kept.length ? 1 : 0,
+        editedFields: kept.length ? JSON.stringify(kept) : null,
+      };
+      for (const col of kept) row[JOURNAL_COLUMNS[col]] = old![col];
+      stmts.insertJournal.run(row);
+      for (const r of b.recommendations) {
+        const kept = previous.get(normalizeAction(r.proposedAction));
+        stmts.insertRecommendation.run(kept ? { ...r, approval: kept.approval, feedback: kept.feedback, adoption: kept.adoption, subsequentResult: kept.subsequentResult } : r);
+      }
     }
     for (const r of b.runs) stmts.insertRun.run({ ...r, id: randomUUID(), sessionId });
     stmts.markAnalyzed.run(sessionId);
+  });
+
+  const waitingAnalysis = db.prepare(
+    `SELECT id, payload FROM jobs WHERE kind = 'analyze' AND status = 'pending' AND json_extract(payload, '$.sessionId') = ? ORDER BY id LIMIT 1`,
+  );
+  const enqueue = db.transaction((kind: string, payload: unknown): boolean => {
+    const sessionId = kind === 'analyze' && payload && typeof payload === 'object' ? (payload as { sessionId?: unknown }).sessionId : undefined;
+    if (typeof sessionId === 'string') {
+      const waiting = waitingAnalysis.get(sessionId) as { id: number; payload: string } | undefined;
+      if (waiting) {
+        const old = JSON.parse(waiting.payload) as Record<string, unknown>;
+        if ((payload as { force?: unknown }).force === true && old.force !== true) {
+          db.prepare(`UPDATE jobs SET payload = ?, updated_at = datetime('now') WHERE id = ?`).run(JSON.stringify({ ...old, force: true }), waiting.id);
+        }
+        return false;
+      }
+    }
+    stmts.enqueue.run(kind, JSON.stringify(payload));
+    return true;
   });
 
   const upsertSession = db.transaction((session: Session, events: Event[]) => {
@@ -368,14 +473,20 @@ export function openStore(dir = defaultDataDir()): Store {
     updateJournal: (entryId, patch) => {
       const sets: string[] = [];
       const params: Record<string, unknown> = { id: entryId };
-      const cols: Record<string, string> = { task: 'task', learning: 'learning', suggestedAction: 'suggested_action', successes: 'successes', friction: 'friction', improvements: 'improvements' };
-      for (const [k, v] of Object.entries(patch)) {
-        if (!(k in cols) || v === undefined) continue;
-        sets.push(`${cols[k]} = @${k}`);
-        params[k] = typeof v === 'string' || v === null ? v : JSON.stringify(v);
+      const edited = new Set<string>();
+      for (const [col, key] of Object.entries(JOURNAL_COLUMNS)) {
+        const v = (patch as Record<string, unknown>)[key];
+        if (v === undefined) continue;
+        sets.push(`${col} = @${key}`);
+        params[key] = typeof v === 'string' || v === null ? v : JSON.stringify(v);
+        edited.add(col);
       }
       if (!sets.length) return;
-      db.prepare(`UPDATE journal_entries SET ${sets.join(', ')}, edited_by_user = 1, updated_at = datetime('now') WHERE id = @id`).run(params);
+      const row = db.prepare('SELECT edited_by_user, edited_fields FROM journal_entries WHERE id = ?').get(entryId) as Record<string, unknown> | undefined;
+      if (!row) return;
+      for (const col of editedColumns(row)) edited.add(col);
+      params.editedFields = JSON.stringify([...edited]);
+      db.prepare(`UPDATE journal_entries SET ${sets.join(', ')}, edited_by_user = 1, edited_fields = @editedFields, updated_at = datetime('now') WHERE id = @id`).run(params);
     },
     updateRecommendation: (id, patch) => {
       const cols: Record<string, string> = { approval: 'approval', feedback: 'feedback', adoption: 'adoption', subsequentResult: 'subsequent_result' };
@@ -417,44 +528,40 @@ export function openStore(dir = defaultDataDir()): Store {
         .all(sessionId, ...ids) as Record<string, unknown>[];
       return rows.map(toEvent);
     },
-    nextJob: (kind) => db.transaction(() => {
-      // A detached hook worker and the web worker share this queue. Claim
-      // under a write lock; the query prevents concurrent work on one session.
-      const row = stmts.nextJob.get(kind) as { id: number; kind: string; payload: string; attempts: number } | undefined;
+    nextJob: (kind) => {
+      const row = stmts.claimJob.get(kind) as { id: number; kind: string; payload: string; attempts: number } | undefined;
       if (!row) return null;
-      stmts.startJob.run(row.id);
       return { ...row, payload: JSON.parse(row.payload) as Record<string, unknown> };
     }).immediate(),
     finishJob: (id, error) => void stmts.finishJob.run(error ? 'failed' : 'done', error ?? null, id),
+    requeueJob: (id) => void stmts.requeueJob.run(id),
+    recoverStaleJobs: db.transaction((kind: string, minutes: number, maxAttempts: number) => {
+      const age = `-${minutes} minutes`;
+      stmts.failStaleJobs.run(kind, age, maxAttempts);
+      return stmts.requeueStaleJobs.run(kind, age).changes;
+    }),
+    retryFailedJobs: (kind) => stmts.retryFailedJobs.run(kind).changes,
+    cancelPendingAnalyses: () => stmts.cancelPendingAnalyses.run().changes,
+    hasActiveAnalysis: (sessionId) => stmts.hasActiveAnalysis.get(sessionId) !== undefined,
+    countSessions: () => (stmts.countSessions.get() as { n: number }).n,
     countJobs: (kind) => {
       const r = stmts.countJobs.get(kind) as { pending: number | null; running: number | null; failed: number | null };
       return { pending: r.pending ?? 0, running: r.running ?? 0, failed: r.failed ?? 0 };
     },
     latestAnalysisJob: (id) => (stmts.latestAnalysisJob.get(id) as AnalysisJobStatus | undefined) ?? null,
-    observationCounts: (since, until) => stmts.observationCounts.all(since, since, until, until) as CategoryCount[],
-    sessionCountBetween: (since, until) => (stmts.sessionCountBetween.get(since, since, until, until) as { n: number }).n,
+    observationCounts: (since, until, repository = null) => stmts.observationCounts.all({ since, until, repository }) as CategoryCount[],
+    sessionCountBetween: (since, until, repository = null) => (stmts.sessionCountBetween.get({ since, until, repository }) as { n: number }).n,
     getSession: (id) => (stmts.getSession.get(id) as Session | undefined) ?? null,
     getEvents: (id) => (stmts.getEvents.all(id) as Record<string, unknown>[]).map(toEvent),
     saveAnalysis,
     getCheckpoint: (p) => (stmts.getCheckpoint.get(p) as { fingerprint: string } | undefined)?.fingerprint ?? null,
     setCheckpoint: (p, f) => void stmts.setCheckpoint.run(p, f),
     hasSession: (id) => stmts.hasSession.get(id) !== undefined,
+    analyzedThrough: (id) => (stmts.analyzedThrough.get(id) as { t: string | null } | undefined)?.t ?? null,
     upsertSession,
     deleteSession: (id) => void stmts.deleteSession.run(id),
     listSessions: () => stmts.listSessions.all() as SessionSummary[],
-    enqueue: (kind, payload) => db.transaction(() => {
-      const p = payload as { sessionId?: string; force?: boolean } | null;
-      if (kind === 'analyze' && p?.sessionId) {
-        const pending = db.prepare("SELECT id, payload FROM jobs WHERE kind = ? AND json_extract(payload, '$.sessionId') = ? AND status = 'pending' LIMIT 1").get(kind, p.sessionId) as { id: number; payload: string } | undefined;
-        if (pending) {
-          if (p.force) db.prepare('UPDATE jobs SET payload = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(pending.payload), force: true }), pending.id);
-          return false;
-        }
-        if (!p.force && db.prepare("SELECT 1 FROM jobs WHERE kind = ? AND json_extract(payload, '$.sessionId') = ? AND status = 'running'").get(kind, p.sessionId)) return false;
-      }
-      stmts.enqueue.run(kind, JSON.stringify(payload));
-      return true;
-    }).immediate(),
+    enqueue: (kind, payload) => enqueue(kind, payload),
     close: () => db.close(),
   };
 }

@@ -94,5 +94,13 @@ export function buildDigest(session: Session, events: Event[], signals: Signals)
   if (render(kept).length > BUDGET) {
     kept = kept.filter((l) => l.kind !== 'tool' && l.kind !== 'system');
   }
-  return { text: render(kept), aliases, truncated };
+  let text = render(kept);
+  // Developer messages alone can still exceed the budget: keep the start
+  // (the task) and the end (how it finished), cut the middle.
+  if (text.length > BUDGET) {
+    const half = Math.floor((BUDGET - 200) / 2);
+    const cut = text.length - 2 * half;
+    text = `${text.slice(0, half)}\n… [${cut} chars of the middle of the session cut to fit the budget]\n${text.slice(-half)}`;
+  }
+  return { text, aliases, truncated };
 }
